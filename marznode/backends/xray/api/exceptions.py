@@ -51,7 +51,13 @@ class UnknownError(XrayError):
 
 class RelatedError(XrayError):
     def __new__(cls, error: grpclib.exceptions.GRPCError):
-        details = error.message
+        details = error.message or ""
+        if error.status in (
+            grpclib.Status.UNAVAILABLE,
+            grpclib.Status.DEADLINE_EXCEEDED,
+            grpclib.Status.CANCELLED,
+        ):
+            return XConnectionError(details, error.status.name)
         for exc in (
             EmailExistsError,
             EmailNotFoundError,

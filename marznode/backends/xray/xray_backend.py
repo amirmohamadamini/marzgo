@@ -37,6 +37,8 @@ class XrayBackend(VPNBackend):
         self._storage = storage
         self._config_path = config_path
         self._restart_lock = asyncio.Lock()
+        self._user_sync_lock = asyncio.Lock()
+        self._restore_users = None
         asyncio.create_task(self._restart_on_failure())
 
     @property
@@ -61,28 +63,26 @@ class XrayBackend(VPNBackend):
         with open(self._config_path, "w") as f:
             f.write(config)
 
+    def configure_user_replay(self, lock, restore_users):
+        self._user_sync_lock = lock
+        self._restore_users = restore_users
+
     async def add_storage_users(self):
-        for inbound in self._inbounds:
-            for user in await self._storage.list_inbound_users(inbound.tag):
-                try:
-                    await self.add_user(user, inbound)
-                except OSError:
-                    logger.exception(
-                        "Failed to restore user %s to inbound %s", user.id, inbound.tag
-                    )
+        if self._restore_users is not None:
+            await self._restore_users(self)
 
     async def _restart_on_failure(self):
         while True:
             await self._runner.stop_event.wait()
             self._runner.stop_event.clear()
-            if self._restart_lock.locked():
-                logger.debug("Xray restarting as planned")
-            else:
-                logger.debug("Xray stopped unexpectedly")
-                if XRAY_RESTART_ON_FAILURE:
-                    await asyncio.sleep(XRAY_RESTART_ON_FAILURE_INTERVAL)
-                    await self.start()
-                    await self.add_storage_users()
+            if XRAY_RESTART_ON_FAILURE:
+                await asyncio.sleep(XRAY_RESTART_ON_FAILURE_INTERVAL)
+                async with self._restart_lock, self._user_sync_lock:
+                    # A planned restart may already have replaced the dead core.
+                    if not self.running:
+                        logger.warning("Restarting Xray after unexpected stop")
+                        await self.start()
+                        await self.add_storage_users()
 
     async def start(self, backend_config: str | None = None):
         if backend_config is None:
@@ -106,15 +106,13 @@ class XrayBackend(VPNBackend):
         self._inbounds = set()
 
     async def restart(self, backend_config: str | None) -> list[Inbound] | None:
-        # xray_config = backend_config if backend_config else self._config
-        await self._restart_lock.acquire()
-        try:
+        async with self._restart_lock, self._user_sync_lock:
             if not backend_config:
-                return await self._runner.restart(self._config)
-            await self.stop()
-            await self.start(backend_config)
-        finally:
-            self._restart_lock.release()
+                await self._runner.restart(self._config)
+            else:
+                await self.stop()
+                await self.start(backend_config)
+            await self.add_storage_users()
 
     async def add_user(self, user: User, inbound: Inbound):
         email = f"{user.id}.{user.username}"
