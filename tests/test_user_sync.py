@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,12 +19,15 @@ class XrayMembership:
         self.users = {}
         self.calls_until_failure = 0
         self.lose_next_reply = False
+        self.unavailable_tags = set()
 
     @property
     def tags(self):
         return {tag for tag, _ in self.users}
 
-    def check_connection(self):
+    def check_connection(self, tag):
+        if tag in self.unavailable_tags:
+            raise ConnectionRefusedError("Xray API unavailable")
         if self.calls_until_failure:
             self.calls_until_failure -= 1
             if self.calls_until_failure == 0:
@@ -35,7 +39,7 @@ class XrayMembership:
             raise ConnectionResetError("Xray API reply lost")
 
     async def add_inbound_user(self, tag, account):
-        self.check_connection()
+        self.check_connection(tag)
         membership = (tag, account.email)
         if membership in self.users:
             raise EmailExistsError("User already exists", account.email)
@@ -43,7 +47,7 @@ class XrayMembership:
         self.reply()
 
     async def remove_inbound_user(self, tag, email):
-        self.check_connection()
+        self.check_connection(tag)
         membership = (tag, email)
         if membership not in self.users:
             raise EmailNotFoundError("User not found", email)
@@ -70,6 +74,8 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         self.backend._api = self.api
         self.backend._inbound_tags = set(self.inbounds)
         self.service = MarzService(self.storage, {"xray": self.backend})
+        self.service._user_sync.RETRY_INITIAL_DELAY = 0.01
+        self.addAsyncCleanup(self.service.close)
 
     def user_data(self, *tags, user=None):
         if user is None:
@@ -90,6 +96,19 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
             send_message=AsyncMock(),
         )
 
+    def accounts(self, user, *tags):
+        return {
+            (tag, f"{user.id}.{user.username}"): generate_uuid(user.key)
+            for tag in tags
+        }
+
+    async def wait_for_users(self, expected):
+        async def wait():
+            while self.api.users != expected:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait(), timeout=2)
+
     async def assert_membership(self, *tags):
         stored = await self.storage.list_users(self.user.id)
         self.assertEqual(self.api.tags, set(tags))
@@ -104,10 +123,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(stored)
         self.assertEqual((stored.username, stored.key), (user.username, user.key))
         self.assertEqual([inbound.tag for inbound in stored.inbounds], ["first"])
-        self.assertEqual(
-            self.api.users,
-            {("first", f"{user.id}.{user.username}"): generate_uuid(user.key)},
-        )
+        self.assertEqual(self.api.users, self.accounts(user, "first"))
 
     async def test_xray_preserves_transport_errors(self):
         error = ConnectionRefusedError("Xray API unavailable")
@@ -122,15 +138,57 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
                     await operation(self.user, inbound)
                 self.assertIs(raised.exception, error)
 
-    async def test_sync_retries_partial_add(self):
+    async def test_sync_retries_partial_add_without_another_update(self):
         self.api.calls_until_failure = 2
-        with self.assertRaises(ConnectionRefusedError):
-            await self.sync("first", "second")
+        await self.sync("first", "second")
         self.assertEqual(len(self.api.tags), 1)
         await self.assert_membership(*self.api.tags)
 
-        await self.sync("first", "second")
+        await self.wait_for_users(self.accounts(self.user, "first", "second"))
         await self.assert_membership("first", "second")
+
+    async def test_live_stream_applies_other_user_and_retries_latest_disable(self):
+        other = User(id=2, username="other", key=UPDATED_KEY)
+        self.api.lose_next_reply = True
+        consumed = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def messages():
+            yield self.user_data("first")
+            self.assertEqual(self.api.users, self.accounts(self.user, "first"))
+            self.api.unavailable_tags.add("first")
+            yield self.user_data()
+            yield self.user_data("second", user=other)
+            consumed.set()
+            await finish.wait()
+
+        stream = MagicMock()
+        stream.__aiter__.side_effect = messages
+        task = asyncio.create_task(self.service.SyncUsers(stream))
+        try:
+            await asyncio.wait_for(consumed.wait(), timeout=2)
+            expected = self.accounts(other, "second")
+            self.assertEqual(self.api.users, self.accounts(self.user, "first") | expected)
+            self.api.unavailable_tags.clear()
+            await self.wait_for_users(expected)
+            self.assertIsNone(await self.storage.list_users(self.user.id))
+            stored = await self.storage.list_users(other.id)
+            self.assertEqual([inbound.tag for inbound in stored.inbounds], ["second"])
+            self.assertFalse(task.done())
+        finally:
+            finish.set()
+            await asyncio.wait_for(task, timeout=2)
+
+    async def test_background_retry_uses_newest_credentials(self):
+        self.api.lose_next_reply = True
+        await self.sync("first")
+        self.api.unavailable_tags.add("first")
+        updated = User(id=self.user.id, username="renamed", key=UPDATED_KEY)
+        await self.sync("first", user=updated)
+
+        self.api.unavailable_tags.clear()
+        await self.wait_for_users(self.accounts(updated, "first"))
+        await self.assert_credentials(updated)
 
     async def test_repopulate_retries_partial_removal(self):
         await self.sync("first", "second")
@@ -148,8 +206,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sync_removes_user_after_lost_add_reply(self):
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync("first")
+        await self.sync("first")
         self.assertEqual(self.api.tags, {"first"})
 
         await self.sync()
@@ -157,8 +214,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_repopulate_removes_omitted_user_after_lost_add_reply(self):
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync("first")
+        await self.sync("first")
         self.assertEqual(self.api.tags, {"first"})
 
         stream = self.snapshot()
@@ -169,8 +225,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
     async def test_sync_restores_user_after_lost_remove_reply(self):
         await self.sync("first")
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync()
+        await self.sync()
         self.assertEqual(self.api.tags, set())
 
         await self.sync("first")
@@ -187,6 +242,24 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         await self.service.RepopulateUsers(stream)
         stream.send_message.assert_awaited_once()
         await self.assert_membership("first", "second")
+
+    async def test_failed_snapshot_applies_healthy_users_and_queues_local_retry(self):
+        other = User(id=2, username="other", key=UPDATED_KEY)
+        stream = self.snapshot(
+            self.user_data("first"), self.user_data("second", user=other)
+        )
+        self.api.unavailable_tags.add("first")
+
+        with self.assertRaises(ConnectionRefusedError):
+            await self.service.RepopulateUsers(stream)
+        stream.send_message.assert_not_awaited()
+        self.assertEqual(self.api.users, self.accounts(other, "second"))
+
+        self.api.unavailable_tags.clear()
+        await self.wait_for_users(
+            self.accounts(self.user, "first") | self.accounts(other, "second")
+        )
+        stream.send_message.assert_not_awaited()
 
     async def test_repopulate_retries_snapshot_after_lost_remove_reply(self):
         await self.sync("first")
@@ -213,8 +286,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sync_updates_key_after_lost_add_reply(self):
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync("first")
+        await self.sync("first")
         self.assertEqual(self.api.tags, {"first"})
         updated = User(id=self.user.id, username=self.user.username, key=UPDATED_KEY)
 
@@ -224,8 +296,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sync_renames_user_after_lost_add_reply(self):
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync("first")
+        await self.sync("first")
         self.assertEqual(self.api.tags, {"first"})
         updated = User(id=self.user.id, username="renamed", key=UPDATED_KEY)
 
@@ -248,8 +319,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         stale_credential = generate_uuid(UPDATED_KEY)
         self.api.users["first", email] = stale_credential
         self.api.calls_until_failure = 1
-        with self.assertRaises(ConnectionRefusedError):
-            await self.sync("first")
+        await self.sync("first")
         self.assertEqual(self.api.users["first", email], stale_credential)
 
         await self.sync("first")
@@ -258,8 +328,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_sync_rejects_duplicate_reply_for_another_email(self):
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync("first")
+        await self.sync("first")
         error = EmailExistsError("User already exists", "2.other")
         self.api.add_inbound_user = AsyncMock(side_effect=error)
 
@@ -270,8 +339,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
     async def test_sync_rejects_missing_reply_for_another_email(self):
         await self.sync("first")
         self.api.lose_next_reply = True
-        with self.assertRaises(ConnectionResetError):
-            await self.sync()
+        await self.sync()
         error = EmailNotFoundError("User not found", "2.other")
         self.api.remove_inbound_user = AsyncMock(side_effect=error)
 
@@ -279,7 +347,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
             await self.sync()
         self.assertIs(raised.exception, error)
 
-    async def test_identical_snapshot_recovers_failed_xray_restart_restore(self):
+    async def test_background_retry_recovers_failed_xray_restart_restore(self):
         other = User(
             id=2, username="other", key="00000000-0000-0000-0000-000000000003"
         )
@@ -298,7 +366,27 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
             await self.backend.add_storage_users()
         self.assertEqual(set(self.api.users), {("first", "2.other")})
 
-        await self.service.RepopulateUsers(stream)
+        await self.wait_for_users(expected_users)
+        stream.send_message.assert_awaited_once()
 
-        self.assertEqual(stream.send_message.await_count, 2)
-        self.assertEqual(self.api.users, expected_users)
+    async def test_close_cancels_active_background_retry(self):
+        retrying = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def add_inbound_user(tag, account):
+            self.api.check_connection(tag)
+            retrying.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        self.api.calls_until_failure = 1
+        self.api.add_inbound_user = add_inbound_user
+        await self.sync("first")
+        await asyncio.wait_for(retrying.wait(), timeout=2)
+
+        await asyncio.wait_for(self.service.close(), timeout=2)
+
+        self.assertTrue(cancelled.is_set())
+        await self.assert_membership()

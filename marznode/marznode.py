@@ -75,11 +75,14 @@ async def main():
         await sing_box_backend.start()
         backends.update({"sing-box": sing_box_backend})
 
-    server = Server([MarzService(storage, backends), Health()])
-
-    with graceful_exit([server]):
-        await server.start(config.SERVICE_ADDRESS, config.SERVICE_PORT, ssl=ssl_context)
-        logger.info(
-            "Node service running on %s:%i", config.SERVICE_ADDRESS, config.SERVICE_PORT
-        )
-        await server.wait_closed()
+    service = MarzService(storage, backends)
+    server = Server([service, Health()])
+    try:
+        with graceful_exit([server]):
+            await server.start(config.SERVICE_ADDRESS, config.SERVICE_PORT, ssl=ssl_context)
+            logger.info(
+                "Node service running on %s:%i", config.SERVICE_ADDRESS, config.SERVICE_PORT
+            )
+            await server.wait_closed()
+    finally:
+        await service.close()

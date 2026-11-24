@@ -31,18 +31,55 @@ class UncertainMembership:
 
 
 class UserSync:
+    RETRY_INITIAL_DELAY = 1.0
+    RETRY_MAX_DELAY = 30.0
+
     def __init__(self, storage: BaseStorage, backends: dict[str, VPNBackend]):
         self.storage = storage
         self.backends = backends
         self.lock = asyncio.Lock()
         self.targets: dict[int, tuple[User, list[str]]] = {}
         self.uncertain: dict[int, dict[str, UncertainMembership]] = {}
+        self._retry_ids: set[int] = set()
+        self._retry_task: asyncio.Task | None = None
+        self._closed = False
         for backend in backends.values():
             if isinstance(backend, XrayBackend):
                 backend.configure_user_replay(self.lock, self.restore)
 
     def set_target(self, user: User, tags: list[str]):
         self.targets[user.id] = (user, list(dict.fromkeys(tags)))
+
+    def _defer(self, uid: int):
+        if self._closed:
+            return
+        self._retry_ids.add(uid)
+        if self._retry_task is None:
+            logger.warning("Deferring Xray membership update for user %s", uid)
+            self._retry_task = asyncio.create_task(self._retry())
+
+    async def _retry(self):
+        delay = self.RETRY_INITIAL_DELAY
+        try:
+            while self._retry_ids:
+                await asyncio.sleep(delay)
+                for uid in list(self._retry_ids):
+                    async with self.lock:
+                        if uid in self._retry_ids:
+                            try:
+                                await self.reconcile(uid)
+                            except Exception:
+                                logger.exception("Xray membership retry failed for user %s", uid)
+                delay = min(delay * 2, self.RETRY_MAX_DELAY)
+        finally:
+            self._retry_task = None
+
+    async def close(self):
+        self._closed = True
+        if self._retry_task is not None:
+            self._retry_task.cancel()
+            await asyncio.gather(self._retry_task, return_exceptions=True)
+        self._retry_ids.clear()
 
     def _backend(self, tag: str):
         for backend in self.backends.values():
@@ -54,36 +91,41 @@ class UserSync:
         backend = self._backend(inbound.tag)
         pending = self.uncertain.get(user.id, {})
         retry = inbound.tag in pending
+        email = f"{user.id}.{user.username}"
         try:
             if present:
-                await backend.add_user(user, inbound)
+                try:
+                    await backend.add_user(user, inbound)
+                except EmailExistsError as error:
+                    if not retry or error.email != email:
+                        raise
+                    # Xray confirms the email but does not report its key.
+                    await backend.remove_user(user, inbound)
+                    await backend.add_user(user, inbound)
             else:
-                await backend.remove_user(user, inbound)
-        except (EmailExistsError, EmailNotFoundError) as error:
-            expected_error = EmailExistsError if present else EmailNotFoundError
-            if not (
-                retry
-                and isinstance(error, expected_error)
-                and error.email == f"{user.id}.{user.username}"
-            ):
+                try:
+                    await backend.remove_user(user, inbound)
+                except EmailNotFoundError as error:
+                    if not retry or error.email != email:
+                        raise
+        except UNCERTAIN_ERRORS as error:
+            if not isinstance(backend, XrayBackend):
                 raise
-            if present:
-                # A duplicate confirms the email, but Xray does not report its key.
-                # Keep the pending entry until replacement succeeds.
-                await backend.remove_user(user, inbound)
-                await backend.add_user(user, inbound)
-        except UNCERTAIN_ERRORS:
-            if isinstance(backend, XrayBackend):
-                self.uncertain.setdefault(user.id, {})[inbound.tag] = (
-                    UncertainMembership(backend, user, inbound)
-                )
-            raise
+            self.uncertain.setdefault(user.id, {})[inbound.tag] = (
+                UncertainMembership(backend, user, inbound)
+            )
+            self._defer(user.id)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            return error
         if retry:
             del pending[inbound.tag]
             if not pending:
                 del self.uncertain[user.id]
 
-    async def reconcile(self, uid: int):
+    async def reconcile(self, uid: int) -> Exception | None:
+        """Return the transient Xray error if completion was deferred."""
+        self._retry_ids.discard(uid)
         user, tags = self.targets[uid]
         stored = await self.storage.list_users(uid)
         current = {i.tag: i for i in stored.inbounds} if stored else {}
@@ -99,7 +141,9 @@ class UserSync:
             same_account = account.username == user.username and account.key == user.key
             if tag in desired and same_account:
                 continue
-            await self._apply(account, inbound, False)
+            error = await self._apply(account, inbound, False)
+            if error is not None:
+                return error
             if tag in current:
                 del current[tag]
                 await self.storage.update_user_inbounds(stored, list(current.values()))
@@ -107,7 +151,9 @@ class UserSync:
         for tag, inbound in desired.items():
             if tag in current and tag not in pending:
                 continue
-            await self._apply(user, inbound, True)
+            error = await self._apply(user, inbound, True)
+            if error is not None:
+                return error
             current[tag] = inbound
             await self.storage.update_user_inbounds(user, list(current.values()))
 
@@ -139,6 +185,8 @@ class UserSync:
         for uid, (_, tags) in list(self.targets.items()):
             if uid in affected or any(backend.contains_tag(tag) for tag in tags):
                 try:
-                    await self.reconcile(uid)
+                    error = await self.reconcile(uid)
+                    if error is not None:
+                        logger.warning("Deferred Xray membership restore for user %s", uid)
                 except RESTORE_ERRORS:
                     logger.exception("Failed to restore Xray memberships for user %s", uid)

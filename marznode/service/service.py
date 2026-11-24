@@ -45,6 +45,9 @@ class MarzService(MarzServiceBase):
         self._storage = storage
         self._user_sync = UserSync(storage, backends)
 
+    async def close(self):
+        await self._user_sync.close()
+
     def _set_user_target(self, user_data: UserData):
         data = user_data.user
         user = User(id=data.id, username=data.username, key=data.key)
@@ -113,8 +116,13 @@ class MarzService(MarzServiceBase):
             for uid, (user, _) in list(self._user_sync.targets.items()):
                 if uid not in requested:
                     self._user_sync.set_target(user, [])
+            first_error = None
             for uid in list(self._user_sync.targets):
-                await self._user_sync.reconcile(uid)
+                error = await self._user_sync.reconcile(uid)
+                if first_error is None:
+                    first_error = error
+            if first_error is not None:
+                raise first_error
 
     async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
         await stream.recv_message()

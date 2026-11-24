@@ -9,6 +9,8 @@ from .proto.common.protocol import user_pb2
 from .types.account import Account
 from .types.message import Message, TypedMessage
 
+MEMBERSHIP_TIMEOUT = 5.0
+
 
 # pylint: disable=E1101
 
@@ -25,7 +27,8 @@ class Proxyman(XrayAPIBase):
         stub = command_grpc.HandlerServiceStub(self._channel)
         try:
             await stub.AlterInbound(
-                command_pb2.AlterInboundRequest(tag=tag, operation=operation)
+                command_pb2.AlterInboundRequest(tag=tag, operation=operation),
+                timeout=MEMBERSHIP_TIMEOUT,
             )
         except grpclib.exceptions.GRPCError as error:
             raise RelatedError(error) from error
