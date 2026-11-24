@@ -10,7 +10,6 @@ services:
       XRAY_CONFIG_PATH: "/var/lib/marznode/xray_config.json"
       XRAY_RESTART_ON_FAILURE: "true"
       XRAY_RESTART_ON_FAILURE_INTERVAL: "2"
-      SING_BOX_EXECUTABLE_PATH: "/usr/local/bin/sing-box"
       HYSTERIA_EXECUTABLE_PATH: "/usr/local/bin/hysteria"
       SSL_CLIENT_CERT_FILE: "/var/lib/marznode/client.pem"
       SSL_KEY_FILE: "./server.key"

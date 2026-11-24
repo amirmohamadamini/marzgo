@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import sys
+from contextlib import AsyncExitStack
 from time import monotonic
 
 from grpclib.health.service import Health
@@ -12,7 +13,6 @@ from grpclib.server import Server
 
 from marznode import config
 from marznode.backends.hysteria2.hysteria2_backend import HysteriaBackend
-from marznode.backends.singbox.singbox_backend import SingBoxBackend
 from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.config import (
     HYSTERIA_EXECUTABLE_PATH,
@@ -22,9 +22,6 @@ from marznode.config import (
     XRAY_ENABLED,
     XRAY_EXECUTABLE_PATH,
     XRAY_ASSETS_PATH,
-    SING_BOX_ENABLED,
-    SING_BOX_EXECUTABLE_PATH,
-    SING_BOX_CONFIG_PATH,
 )
 from marznode.service import MarzService
 from marznode.storage import MemoryStorage
@@ -58,38 +55,34 @@ async def main():
         )
 
     storage = MemoryStorage()
-    backends = dict()
+    backends = {}
     if XRAY_ENABLED:
-        xray_backend = XrayBackend(
+        backends["xray"] = XrayBackend(
             XRAY_EXECUTABLE_PATH,
             XRAY_ASSETS_PATH,
             XRAY_CONFIG_PATH,
             storage,
         )
-        await xray_backend.start()
-        backends.update({"xray": xray_backend})
     if HYSTERIA_ENABLED:
-        hysteria_backend = HysteriaBackend(
+        backends["hysteria2"] = HysteriaBackend(
             HYSTERIA_EXECUTABLE_PATH, HYSTERIA_CONFIG_PATH, storage
         )
-        await hysteria_backend.start()
-        backends.update({"hysteria2": hysteria_backend})
-    if SING_BOX_ENABLED:
-        sing_box_backend = SingBoxBackend(
-            SING_BOX_EXECUTABLE_PATH, SING_BOX_CONFIG_PATH, storage
-        )
-        await sing_box_backend.start()
-        backends.update({"sing-box": sing_box_backend})
 
-    service = MarzService(storage, backends)
-    server = Server([service, Health()])
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
-    signals = (signal.SIGINT, signal.SIGTERM)
-    for sig in signals:
-        loop.add_signal_handler(sig, stopped.set)
-    listening = False
-    try:
+    async with AsyncExitStack() as cleanup:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stopped.set)
+            cleanup.callback(loop.remove_signal_handler, sig)
+        for backend in backends.values():
+            if stopped.is_set():
+                return
+            cleanup.push_async_callback(backend.stop)
+            await backend.start()
+
+        service = MarzService(storage, backends)
+        cleanup.push_async_callback(service.close)
+        server = Server([service, Health()])
         if ssl_context is not None:
             remaining = _PANEL_RECONNECT_WINDOW - (monotonic() - started_at)
             if remaining > 0:
@@ -101,25 +94,14 @@ async def main():
         if stopped.is_set():
             return
         await server.start(config.SERVICE_ADDRESS, config.SERVICE_PORT, ssl=ssl_context)
-        listening = True
-        logger.info(
-            "Node service running on %s:%i", config.SERVICE_ADDRESS, config.SERVICE_PORT
-        )
-        await stopped.wait()
-    finally:
         try:
-            if listening:
-                server.close()
-                try:
-                    await asyncio.wait_for(server.wait_closed(), timeout=1)
-                except asyncio.TimeoutError:
-                    logger.info("Closing node with panel connections still open")
+            logger.info(
+                "Node service running on %s:%i", config.SERVICE_ADDRESS, config.SERVICE_PORT
+            )
+            await stopped.wait()
         finally:
-            await service.close()
-            for name, backend in backends.items():
-                try:
-                    await backend.stop()
-                except Exception:
-                    logger.exception("Failed to stop %s during shutdown", name)
-            for sig in signals:
-                loop.remove_signal_handler(sig)
+            server.close()
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=1)
+            except asyncio.TimeoutError:
+                logger.info("Closing node with panel connections still open")

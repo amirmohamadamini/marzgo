@@ -1,9 +1,7 @@
 """run xray and capture the logs"""
 
 import asyncio
-import atexit
 import logging
-import re
 from collections import deque
 from contextlib import suppress
 
@@ -30,21 +28,16 @@ class XrayCore:
 
         self.version = get_version(executable_path)
         self._process = None
-        self.restarting = False
 
         self._snd_streams = []
         self._logs_buffer = deque(maxlen=100)
         self._env = {"XRAY_LOCATION_ASSET": assets_path}
         self.stop_event = asyncio.Event()
 
-        atexit.register(lambda: asyncio.run(self.stop()) if self.running else None)
 
     async def start(self, config: XrayConfig):
         if self.running:
             raise RuntimeError("Xray is started already")
-
-        if config.get("log", {}).get("loglevel") in ("none", "error"):
-            config["log"]["loglevel"] = "warning"
 
         process = await asyncio.create_subprocess_exec(
             self.executable_path,
@@ -57,25 +50,11 @@ class XrayCore:
             stdout=asyncio.subprocess.PIPE,
         )
         self._process = process
-        process.stdin.write(str.encode(config.to_json()))
+        asyncio.create_task(self.__capture_process_logs(process))
+        process.stdin.write(config.to_json().encode())
         await process.stdin.drain()
         process.stdin.close()
         await process.stdin.wait_closed()
-        logger.info("Xray core %s started", self.version)
-
-        logs_stm = self.get_logs_stm()
-        asyncio.create_task(self.__capture_process_logs(process))
-
-        async def reach_startup_result(stream):
-            async for line in stream:
-                if line == b"" or re.match(
-                    r".*\[Warning] core: Xray \d+\.\d+\.\d+ started", line.decode()
-                ):  # either start or die
-                    return
-
-        async with logs_stm:
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(reach_startup_result(logs_stm), timeout=4)
 
     async def stop(self):
         """stops xray if it is started"""
@@ -93,19 +72,6 @@ class XrayCore:
             with suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
-
-    async def restart(self, config: XrayConfig):
-        """restart xray"""
-        if self.restarting is True:
-            return
-
-        try:
-            self.restarting = True
-            logger.warning("Restarting Xray core")
-            await self.stop()
-            await self.start(config)
-        finally:
-            self.restarting = False
 
     async def __capture_process_logs(self, process):
         """Keep draining the process pipes even when a log reader falls behind."""
@@ -128,7 +94,7 @@ class XrayCore:
             capture_stream(process.stderr), capture_stream(process.stdout)
         )
 
-        await process.communicate()
+        await process.wait()
         logger.warning("Xray stopped/died")
         if self._process is process:
             self.stop_event.set()

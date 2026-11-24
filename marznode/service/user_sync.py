@@ -4,9 +4,11 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
+from grpclib import GRPCError, Status
 from grpclib.exceptions import StreamTerminatedError
 
 from marznode.backends.abstract_backend import VPNBackend
+from marznode.backends.hysteria2.hysteria2_backend import HysteriaBackend
 from marznode.backends.xray.api.exceptions import (
     EmailExistsError,
     EmailNotFoundError,
@@ -21,11 +23,12 @@ logger = logging.getLogger(__name__)
 TRANSPORT_ERRORS = (OSError, asyncio.TimeoutError, StreamTerminatedError, XConnectionError)
 UNCERTAIN_ERRORS = TRANSPORT_ERRORS + (asyncio.CancelledError,)
 RESTORE_ERRORS = TRANSPORT_ERRORS + (XrayError,)
+REPLAY_BACKENDS = (XrayBackend, HysteriaBackend)
 
 
 @dataclass
 class UncertainMembership:
-    backend: XrayBackend
+    backend: VPNBackend
     user: User
     inbound: Inbound
 
@@ -44,18 +47,26 @@ class UserSync:
         self._retry_task: asyncio.Task | None = None
         self._closed = False
         for backend in backends.values():
-            if isinstance(backend, XrayBackend):
+            if isinstance(backend, REPLAY_BACKENDS):
                 backend.configure_user_replay(self.lock, self.restore)
 
     def set_target(self, user: User, tags: list[str]):
         self.targets[user.id] = (user, list(dict.fromkeys(tags)))
+
+    async def validate_tags(self, tags: set[str]):
+        inbounds = await self.storage.list_inbounds(tag=list(tags))
+        missing = tags.difference(i.tag for i in inbounds)
+        if missing:
+            raise GRPCError(
+                Status.INVALID_ARGUMENT, f"Unknown inbound tags: {sorted(missing)!r}"
+            )
 
     def _defer(self, uid: int):
         if self._closed:
             return
         self._retry_ids.add(uid)
         if self._retry_task is None:
-            logger.warning("Deferring Xray membership update for user %s", uid)
+            logger.warning("Deferring backend membership update for user %s", uid)
             self._retry_task = asyncio.create_task(self._retry())
 
     async def _retry(self):
@@ -70,7 +81,7 @@ class UserSync:
                         try:
                             await self.reconcile(uid)
                         except Exception:
-                            logger.exception("Xray membership retry failed for user %s", uid)
+                            logger.exception("Backend membership retry failed for user %s", uid)
                 delay = min(delay * 2, self.RETRY_MAX_DELAY)
         finally:
             self._retry_task = None
@@ -111,7 +122,7 @@ class UserSync:
                     if not retry or error.email != email:
                         raise
         except UNCERTAIN_ERRORS as error:
-            if not isinstance(backend, XrayBackend):
+            if not isinstance(backend, REPLAY_BACKENDS):
                 raise
             self.uncertain.setdefault(user.id, {})[inbound.tag] = (
                 UncertainMembership(backend, user, inbound)
@@ -126,7 +137,7 @@ class UserSync:
                 del self.uncertain[user.id]
 
     async def reconcile(self, uid: int) -> Exception | None:
-        """Return the transient Xray error if completion was deferred."""
+        """Return the transient backend error if completion was deferred."""
         self._retry_ids.discard(uid)
         user, tags = self.targets[uid]
         stored = await self.storage.list_users(uid)
@@ -166,9 +177,14 @@ class UserSync:
         elif not current:
             await self.storage.update_user_inbounds(user, [])
 
-    async def restore(self, backend: XrayBackend):
+    async def restore(self, backend: VPNBackend, retired_tags=()):
         """A new core has none of the memberships installed by the old core."""
         affected = set()
+        if retired_tags:
+            for uid, (user, tags) in self.targets.items():
+                if any(tag in retired_tags for tag in tags):
+                    self.set_target(user, [tag for tag in tags if tag not in retired_tags])
+                    affected.add(uid)
         for user in await self.storage.list_users():
             kept = [i for i in user.inbounds if not backend.contains_tag(i.tag)]
             if len(kept) != len(user.inbounds):
@@ -189,4 +205,4 @@ class UserSync:
                 try:
                     await self.reconcile(uid)
                 except RESTORE_ERRORS:
-                    logger.exception("Failed to restore Xray memberships for user %s", uid)
+                    logger.exception("Failed to restore backend memberships for user %s", uid)

@@ -37,7 +37,6 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
                 patch.multiple(
                     marznode,
                     XRAY_ENABLED=False,
-                    SING_BOX_ENABLED=False,
                     HYSTERIA_ENABLED=False,
                     monotonic=Mock(side_effect=[0, initialization_seconds]),
                     create_secure_context=Mock(return_value=object()),
@@ -68,3 +67,17 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(waits, [13])
         server.start.assert_not_awaited()
+
+    async def test_later_backend_startup_failure_stops_both_backends(self):
+        xray, hysteria = AsyncMock(), AsyncMock()
+        hysteria.start.side_effect = RuntimeError("failed to start Hysteria")
+        with (
+            patch.object(marznode.config, "INSECURE", True),
+            patch.multiple(marznode, XRAY_ENABLED=True, HYSTERIA_ENABLED=True,
+                           XrayBackend=Mock(return_value=xray),
+                           HysteriaBackend=Mock(return_value=hysteria)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "failed to start"):
+                await marznode.main()
+        xray.stop.assert_awaited_once()
+        hysteria.stop.assert_awaited_once()

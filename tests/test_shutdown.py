@@ -20,8 +20,7 @@ class ShutdownTest(unittest.IsolatedAsyncioTestCase):
         process = await asyncio.create_subprocess_exec(
             sys.executable, str(root / "marznode.py"), cwd=root,
             env=dict(os.environ, SERVICE_ADDRESS="127.0.0.1", SERVICE_PORT=str(port),
-                     INSECURE="true", XRAY_ENABLED="false", HYSTERIA_ENABLED="false",
-                     SING_BOX_ENABLED="false"),
+                     INSECURE="true", XRAY_ENABLED="false", HYSTERIA_ENABLED="false"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         channel = Channel("127.0.0.1", port)

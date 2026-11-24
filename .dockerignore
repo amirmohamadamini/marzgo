@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!marznode.py
+!marznode/
+marznode/**/*.*
+!marznode/**/*.py
+**/__pycache__

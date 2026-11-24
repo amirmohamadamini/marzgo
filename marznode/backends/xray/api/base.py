@@ -1,6 +1,5 @@
 """Implements initiation method to connect to xray api address"""
 
-import atexit
 import ssl
 
 from grpclib import client
@@ -20,4 +19,6 @@ class XrayAPIBase:
         self.address = address
         self.port = port
         self._channel = client.Channel(self.address, self.port, ssl=self.ssl_context)
-        atexit.register(self._channel.close)
+
+    def close(self):
+        self._channel.close()

@@ -86,7 +86,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def sync(self, *tags, user=None):
-        stream = MagicMock()
+        stream = MagicMock(send_message=AsyncMock())
         stream.__aiter__.return_value = [self.user_data(*tags, user=user)]
         await self.service.SyncUsers(stream)
 
@@ -162,7 +162,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
             consumed.set()
             await finish.wait()
 
-        stream = MagicMock()
+        stream = MagicMock(send_message=AsyncMock())
         stream.__aiter__.side_effect = messages
         task = asyncio.create_task(self.service.SyncUsers(stream))
         try:

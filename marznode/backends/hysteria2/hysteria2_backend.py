@@ -1,21 +1,19 @@
 import asyncio
-import json
-import logging
+from pathlib import Path
 from secrets import token_hex
 from typing import AsyncIterator
 
 import aiohttp
-from aiohttp import web, ClientConnectorError
+from aiohttp import web
 
 from marznode.backends.abstract_backend import VPNBackend
-from marznode.backends.hysteria2._config import HysteriaConfig
-from marznode.backends.hysteria2._runner import Hysteria
-from marznode.models import User, Inbound
+from marznode.models import Inbound, User
 from marznode.storage import BaseStorage
+from marznode.utils.config_file import write_config
 from marznode.utils.key_gen import generate_password
 from marznode.utils.network import find_free_port
-
-logger = logging.getLogger(__name__)
+from ._config import HysteriaConfig
+from ._runner import Hysteria
 
 
 class HysteriaBackend(VPNBackend):
@@ -24,17 +22,16 @@ class HysteriaBackend(VPNBackend):
 
     def __init__(self, executable_path: str, config_path: str, storage: BaseStorage):
         self._app_runner = None
-        self._executable_path = executable_path
-        self._storage = storage
-        self._inbound_tags = ["hysteria2"]
-        self._inbounds = list()
-        self._users = {}
-        self._auth_site = None
-        self._runner = Hysteria(self._executable_path)
-        self._stats_secret = None
-        self._stats_port = None
+        self._runner = Hysteria(executable_path)
         self._config_path = config_path
-        self._restart_lock = asyncio.Lock()
+        self._storage = storage
+        self._inbounds = []
+        self._users = {}
+        self._active_config = None
+        self._stats_port = None
+        self._stats_secret = None
+        self._user_sync_lock = asyncio.Lock()
+        self._restore_users = None
 
     @property
     def running(self) -> bool:
@@ -45,102 +42,145 @@ class HysteriaBackend(VPNBackend):
         return self._runner.version
 
     def contains_tag(self, tag: str) -> bool:
-        return bool(tag == "hysteria2")
+        return any(inbound.tag == tag for inbound in self._inbounds)
 
     def list_inbounds(self) -> list:
         return self._inbounds
 
     def get_config(self) -> str:
-        with open(self._config_path) as f:
-            return f.read()
+        return Path(self._config_path).read_text()
 
-    def save_config(self, config: str) -> None:
-        with open(self._config_path, "w") as f:
-            f.write(config)
+    def configure_user_replay(self, lock, restore_users):
+        self._user_sync_lock = lock
+        self._restore_users = restore_users
 
-    async def start(self, config: str | None = None) -> None:
-        if config is None:
-            with open(self._config_path) as f:
-                config = f.read()
-        else:
-            self.save_config(config)
-        api_port = find_free_port()
+    async def start(self, config: str | None = None):
+        async with self._user_sync_lock:
+            if self.running:
+                raise RuntimeError("Hysteria is already running")
+            await self._replace(config)
+
+    async def restart(self, backend_config: str | None):
+        async with self._user_sync_lock:
+            await self._replace(backend_config)
+
+    async def _replace(self, override: str | None):
+        candidate = HysteriaConfig(override or self.get_config())
+        self._storage.validate_inbounds(self, [candidate.get_inbound()])
+        previous = self._active_config
+        try:
+            await self._runner.stop()
+            await self._launch(candidate)
+            if override:
+                write_config(self._config_path, override)
+        except BaseException:
+            if previous is None:
+                await self._close()
+            else:
+                try:
+                    await self._runner.stop()
+                    await self._launch(previous)
+                except BaseException:
+                    await self._close()
+                    raise
+            raise
+        self._active_config = candidate
+
+    async def _launch(self, config: HysteriaConfig):
+        self._users.clear()
+        if self._app_runner is None:
+            app = web.Application()
+            app.router.add_post("/", self._auth_callback)
+            self._app_runner = web.AppRunner(app)
+            await self._app_runner.setup()
+            await web.TCPSite(self._app_runner, "127.0.0.1", 0).start()
+        auth_port = self._app_runner.addresses[0][1]
         self._stats_port = find_free_port()
         self._stats_secret = token_hex(16)
-        if self._auth_site:
-            await self._app_runner.cleanup()
-        app = web.Application()
-        app.router.add_post("/", self._auth_callback)
-        self._app_runner = web.AppRunner(app)
-        await self._app_runner.setup()
+        runtime_config = config.render(auth_port, self._stats_port, self._stats_secret)
+        await self._runner.start(runtime_config)
+        await self._wait_ready()
+        self._inbounds = [config.get_inbound()]
+        self._storage.replace_inbounds(self, self._inbounds)
+        if self._restore_users is not None:
+            await self._restore_users(self)
+        else:
+            for user in await self._storage.list_inbound_users("hysteria2"):
+                await self.add_user(user, self._inbounds[0])
 
-        self._auth_site = web.TCPSite(self._app_runner, "127.0.0.1", api_port)
-
-        await self._auth_site.start()
-        cfg = HysteriaConfig(config, api_port, self._stats_port, self._stats_secret)
-        cfg.register_inbounds(self._storage)
-        self._inbounds = [cfg.get_inbound()]
-        await self._runner.start(cfg.render())
+    async def _wait_ready(self):
+        # /online is authenticated and leaves traffic counters untouched.
+        async with asyncio.timeout(30), self._stats_session(timeout=1) as session:
+            while self.running:
+                try:
+                    async with session.get("/online") as response:
+                        response.raise_for_status()
+                        await response.json()
+                        return
+                except (aiohttp.ClientConnectionError, asyncio.TimeoutError):
+                    await asyncio.sleep(0.05)
+        raise RuntimeError("Hysteria exited before its stats API was ready")
 
     async def stop(self):
-        await self._auth_site.stop()
-        self._storage.remove_inbound("hysteria2")
-        self._runner.stop()
+        async with self._user_sync_lock:
+            await self._close()
 
-    async def restart(self, backend_config: str | None) -> None:
-        await self._restart_lock.acquire()
+    async def _close(self):
         try:
-            await self.stop()
-            await self.start(backend_config)
+            await self._runner.stop()
         finally:
-            self._restart_lock.release()
+            if self._app_runner is not None:
+                await self._app_runner.cleanup()
+                self._app_runner = None
+            self._users.clear()
+            self._inbounds = []
+            self._storage.replace_inbounds(self, [])
+            self._active_config = None
+
+    def _stats_session(self, timeout=5):
+        return aiohttp.ClientSession(
+            base_url=f"http://127.0.0.1:{self._stats_port}",
+            headers={"Authorization": self._stats_secret},
+            timeout=aiohttp.ClientTimeout(total=timeout),
+        )
 
     async def add_user(self, user: User, inbound: Inbound) -> None:
-        password = generate_password(user.key)
-        self._users.update({password: user})
+        self._users[generate_password(user.key)] = user
 
     async def remove_user(self, user: User, inbound: Inbound) -> None:
-        if not self._users.get(password := generate_password(user.key)):
-            return
-        self._users.pop(password)
-        url = "http://127.0.0.1:" + str(self._stats_port) + "/kick"
-        headers = {"Authorization": self._stats_secret}
-
-        payload = json.dumps([str(user.id) + "." + user.username])
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=payload, headers=headers):
-                pass
+        self._users.pop(generate_password(user.key), None)
+        # A previous attempt may have revoked the password and lost its kick reply.
+        try:
+            async with self._stats_session() as session:
+                async with session.post(
+                    "/kick", json=[f"{user.id}.{user.username}"], allow_redirects=False,
+                ) as response:
+                    if not 200 <= response.status < 300:
+                        raise OSError(f"Hysteria kick returned HTTP {response.status}")
+        except aiohttp.ClientError as error:
+            raise OSError("Hysteria kick failed") from error
 
     async def get_logs(self, include_buffer: bool) -> AsyncIterator:
-        if include_buffer:
-            buffer = self._runner.get_buffer()
-            for line in buffer:
-                yield line
-        log_stm = self._runner.get_logs_stm()
-        async with log_stm:
-            async for line in log_stm:
+        async with self._runner.subscribe() as stream:
+            if include_buffer:
+                for line in self._runner.get_buffer():
+                    yield line
+            async for line in stream:
                 yield line
 
     async def get_usages(self):
-        url = "http://127.0.0.1:" + str(self._stats_port) + "/traffic?clear=1"
-        headers = {"Authorization": self._stats_secret}
-
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, headers=headers) as response:
-                    data = await response.json()
-        except ClientConnectorError:
-            data = {}
+        async with self._stats_session() as session:
+            async with session.get("/traffic?clear=1") as response:
+                response.raise_for_status()
+                data = await response.json()
         usages = {}
-        for user_identifier, usage in data.items():
-            uid = int(user_identifier.split(".")[0])
-            usages[uid] = usage["tx"] + usage["rx"]
+        for identifier, usage in data.items():
+            uid = int(identifier.split(".", 1)[0])
+            usages[uid] = usages.get(uid, 0) + usage["tx"] + usage["rx"]
         return usages
 
     async def _auth_callback(self, request: web.Request):
-        user_key = (await request.json())["auth"]
-        if user := self._users.get(user_key):
-            return web.Response(
-                body=json.dumps({"ok": True, "id": str(user.id) + "." + user.username}),
-            )
+        user = self._users.get((await request.json())["auth"])
+        if user:
+            return web.json_response({"ok": True, "id": f"{user.id}.{user.username}"})
         return web.Response(status=404)

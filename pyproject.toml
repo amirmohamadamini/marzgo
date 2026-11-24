@@ -1,21 +1,11 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=69", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "marznode"
-dynamic = ["version"]
-dependencies = [
-    "anyio >= 4.2.0",
-    "commentjson >= 0.9.0",
-    "grpclib >= 0.4.7",
-    "pydantic >= 2.6.0",
-    "pyOpenSSL >= 24.0.0",
-    "python-decouple >= 3.8",
-    "Requests >= 2.31.0",
-    "xxhash >= 3.4.1",
-]
-requires-python = ">= 3.10"
+dynamic = ["version", "dependencies"]
+requires-python = ">=3.12"
 authors = [
     {name = "Dawsh", email = "dawsh@duck.com"}
 ]
@@ -34,10 +24,14 @@ Issues = "https://github.com/khodedawsh/marznode/issues"
 [tool.black]
 extend-exclude = "(.*_grpc.py|.*_pb2.py)"
 
-[tool.hatch]
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
 
-[tool.hatch.version]
-source = "vcs"
+[tool.setuptools.packages.find]
+include = ["marznode", "marznode.*"]
 
-[tool.hatch.build.hooks.vcs]
-version-file = "marznode/_version.py"
+[tool.setuptools.package-data]
+"*" = ["*.proto", "*.pyi"]
+
+[tool.setuptools_scm]
+fallback_version = "0+source"

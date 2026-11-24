@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.storage.memory import MemoryStorage
@@ -29,6 +29,7 @@ class XrayLifecycleTest(unittest.IsolatedAsyncioTestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("marznode.backends.xray._runner.get_version", return_value="1.2.3"),
+            patch("marznode.backends.xray.xray_backend.XrayAPI.get_sys_stats", new_callable=AsyncMock),
             patch(
                 "marznode.backends.xray._runner.asyncio.create_subprocess_exec",
                 side_effect=start_test_process,
@@ -62,3 +63,19 @@ class XrayLifecycleTest(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(backend.running)
                 finally:
                     await backend.stop()
+
+    async def test_refuses_exited_core_without_management_api(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "marznode.backends.xray._runner.get_version", return_value="test"
+        ):
+            config = Path(directory) / "xray.json"
+            config.write_text('{"inbounds": []}')
+            executable = Path(directory) / "immediate-exit"
+            executable.write_text("#!/bin/sh\ncat > /dev/null\nexit 1\n")
+            executable.chmod(0o700)
+            backend = XrayBackend(str(executable), directory, str(config), MemoryStorage())
+            with self.assertRaisesRegex(RuntimeError, "before its management API"):
+                await asyncio.wait_for(backend.start(), 2)
+            self.assertFalse(backend.running)
+            self.assertIsNone(backend._api)
+            await backend.stop()

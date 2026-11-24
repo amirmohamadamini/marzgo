@@ -53,13 +53,9 @@ class XrayConfig(dict):
         api_host: str = "127.0.0.1",
         api_port: int = 8080,
     ):
-        try:
-            # considering string as json
-            config = commentjson.loads(config)
-        except (json.JSONDecodeError, ValueError):
-            # considering string as file path
-            with open(config) as file:
-                config = commentjson.loads(file.read())
+        config = commentjson.loads(config)
+        if not isinstance(config, dict):
+            raise ValueError("Xray config must be a JSON object")
 
         self.api_host = api_host
         self.api_port = api_port
@@ -192,6 +188,8 @@ class XrayConfig(dict):
             if inbound["protocol"] == "shadowsocks":
                 settings["network"] = None
 
+            if inbound["tag"] in self.inbounds_by_tag:
+                raise ValueError(f"Duplicate Xray inbound tag: {inbound['tag']!r}")
             self.inbounds.append(settings)
             self.inbounds_by_tag[inbound["tag"]] = settings
 

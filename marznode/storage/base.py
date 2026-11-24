@@ -57,11 +57,15 @@ class BaseStorage(ABC):
 
     @abstractmethod
     def register_inbound(self, inbound: Inbound) -> None:
-        """
-        registers a new inbound
-        :param inbound: the inbound to register
-        :return: nothing
-        """
+        """Register an individual inbound with a unique tag."""
+
+    @abstractmethod
+    def validate_inbounds(self, owner: object, inbounds: list[Inbound]) -> None:
+        """Check a backend's candidate inventory without changing any registrations."""
+
+    @abstractmethod
+    def replace_inbounds(self, owner: object, inbounds: list[Inbound]) -> None:
+        """Commit a backend's new inventory, removing memberships of retired tags."""
 
     def remove_inbound(self, inbound: Inbound | str) -> None:
         """

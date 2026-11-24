@@ -1,7 +1,4 @@
-"""
-The grpc Service to add/update/delete users
-Right now it only supports Xray but that is subject to change
-"""
+"""Panel RPCs for user reconciliation, backend management, and usage accounting."""
 
 import asyncio
 import json
@@ -47,9 +44,17 @@ class MarzService(MarzServiceBase):
         self._backends = backends
         self._storage = storage
         self._user_sync = UserSync(storage, backends)
+        self._usage_lock = asyncio.Lock()
+        self._pending_usage: dict[int, int] = defaultdict(int)
+        self._usage_collection: asyncio.Task | None = None
+        self._restarts: set[asyncio.Task] = set()
 
     async def close(self):
+        await asyncio.gather(*self._restarts, return_exceptions=True)
         await self._user_sync.close()
+        if self._usage_collection is not None:
+            self._usage_collection.cancel()
+            await asyncio.gather(self._usage_collection, return_exceptions=True)
 
     def _set_user_target(self, user_data: UserData):
         data = user_data.user
@@ -57,6 +62,7 @@ class MarzService(MarzServiceBase):
         self._user_sync.set_target(user, [i.tag for i in user_data.inbounds])
 
     async def _update_user(self, user_data: UserData):
+        await self._user_sync.validate_tags({i.tag for i in user_data.inbounds})
         self._set_user_target(user_data)
         await self._user_sync.reconcile(user_data.user.id)
 
@@ -64,6 +70,7 @@ class MarzService(MarzServiceBase):
         async for user_data in stream:
             async with self._user_sync.lock:
                 await self._update_user(user_data)
+        await stream.send_message(Empty())
 
     async def FetchBackends(
         self,
@@ -109,6 +116,9 @@ class MarzService(MarzServiceBase):
 
     async def _repopulate_users(self, users_data):
         async with self._user_sync.lock:
+            await self._user_sync.validate_tags(
+                {inbound.tag for item in users_data for inbound in item.inbounds}
+            )
             stored_users = await self._storage.list_users()
             cold_xray = (
                 not self._user_sync.targets
@@ -154,37 +164,51 @@ class MarzService(MarzServiceBase):
         if first_error is not None:
             raise first_error
 
-    async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
-        await stream.recv_message()
-        all_stats = defaultdict(int)
-
+    async def _collect_usage(self):
         for backend in self._backends.values():
             stats = await backend.get_usages()
+            for uid, usage in stats.items():
+                self._pending_usage[uid] += usage
 
-            for user, usage in stats.items():
-                all_stats[user] += usage
+    async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
+        await stream.recv_message()
+        async with self._usage_lock:
+            if self._usage_collection is None:
+                self._usage_collection = asyncio.create_task(self._collect_usage())
+            try:
+                # A backend resets its counters when it services the read. Let
+                # that read finish even when the panel cancels the request.
+                await asyncio.shield(self._usage_collection)
+            finally:
+                if self._usage_collection.done():
+                    self._usage_collection = None
+            response = UsersStats(
+                users_stats=[
+                    UsersStats.UserStats(uid=uid, usage=usage)
+                    for uid, usage in self._pending_usage.items()
+                ]
+            )
+            await stream.send_message(response)
+            self._pending_usage.clear()
 
-        logger.debug(all_stats)
-        user_stats = [
-            UsersStats.UserStats(uid=uid, usage=usage)
-            for uid, usage in all_stats.items()
-        ]
-        await stream.send_message(UsersStats(users_stats=user_stats))
+    def _get_backend(self, name: str) -> VPNBackend:
+        if name not in self._backends:
+            raise GRPCError(Status.NOT_FOUND, f"Unknown backend {name!r}")
+        return self._backends[name]
 
     async def StreamBackendLogs(
         self, stream: Stream[BackendLogsRequest, LogLine]
     ) -> None:
         req = await stream.recv_message()
-        if req.backend_name not in self._backends:
-            raise
-        async for line in self._backends[req.backend_name].get_logs(req.include_buffer):
+        backend = self._get_backend(req.backend_name)
+        async for line in backend.get_logs(req.include_buffer):
             await stream.send_message(LogLine(line=line))
 
     async def FetchBackendConfig(
         self, stream: Stream[Backend, BackendConfig_pb2]
     ) -> None:
         req = await stream.recv_message()
-        backend = self._backends[req.name]
+        backend = self._get_backend(req.name)
         config = backend.get_config()
         await stream.send_message(
             BackendConfig_pb2(configuration=config, config_format=backend.config_format)
@@ -195,15 +219,23 @@ class MarzService(MarzServiceBase):
     ) -> None:
         message = await stream.recv_message()
 
-        await self._backends[message.backend_name].restart(message.config.configuration)
+        backend = self._get_backend(message.backend_name)
+        # A disconnected panel must not interrupt replacement or user replay.
+        restart = asyncio.create_task(
+            backend.restart(message.config.configuration or None),
+            name=f"Restart {message.backend_name}",
+        )
+        self._restarts.add(restart)
+        restart.add_done_callback(self._restart_finished)
+        await asyncio.shield(restart)
         await stream.send_message(Empty())
 
+    def _restart_finished(self, task: asyncio.Task):
+        self._restarts.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("%s failed", task.get_name(), exc_info=error)
+
     async def GetBackendStats(self, stream: Stream[Backend, BackendStats]):
-        backend = await stream.recv_message()
-        if backend.name not in self._backends.keys():
-            raise GRPCError(
-                Status.NOT_FOUND,
-                "Backend doesn't exist",
-            )
-        running = self._backends[backend.name].running
-        await stream.send_message(BackendStats(running=running))
+        req = await stream.recv_message()
+        backend = self._get_backend(req.name)
+        await stream.send_message(BackendStats(running=backend.running))

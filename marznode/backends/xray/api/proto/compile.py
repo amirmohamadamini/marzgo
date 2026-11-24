@@ -2,6 +2,7 @@
 # This supposed to be used for development
 
 
+import json
 import io
 import os
 import re
@@ -10,7 +11,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-import requests
+from urllib.request import urlopen
 
 
 # Compile proto files from github repository
@@ -22,11 +23,8 @@ def compile_proto_from_source(dist):
 
     # download and extract source
     print("Getting latest version...")
-    latest = (
-        requests.get("https://api.github.com/repos/XTLS/xray-core/releases/latest")
-        .json()
-        .get("tag_name")
-    )
+    with urlopen("https://api.github.com/repos/XTLS/xray-core/releases/latest", timeout=30) as response:
+        latest = json.load(response)["tag_name"]
     print("Latest version is", latest)
 
     # version = 'v4.45.2'
@@ -37,8 +35,8 @@ def compile_proto_from_source(dist):
         f"https://github.com/XTLS/xray-core/archive/refs/tags/{version}.tar.gz"
     )
     print("Source downloaded. extracting and compiling...")
-    r = requests.get(download_url, stream=True)
-    io_bytes = io.BytesIO(r.content)
+    with urlopen(download_url, timeout=60) as response:
+        io_bytes = io.BytesIO(response.read())
     tar = tarfile.open(fileobj=io_bytes, mode="r")
     tar.extractall(tmp_dir)
     v2ray_dir = os.path.join(tmp_dir, tar.getnames()[0])
