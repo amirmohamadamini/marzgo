@@ -1,6 +1,6 @@
-Marznode
----------
-Just a fork of Marzban-node.
+# marznude
+
+A fork of [Marznode](https://github.com/marzneshin/marznode) for use with the Marzneshin panel.
 
 - [X] xray-core
 - [X] hysteria
