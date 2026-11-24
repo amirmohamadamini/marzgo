@@ -14,7 +14,7 @@ class MemoryStorage(BaseStorage):
         self.storage = dict({"users": {}, "inbounds": {}})
 
     async def list_users(self, user_id: int | None = None) -> list[User] | User | None:
-        if user_id:
+        if user_id is not None:
             return self.storage["users"].get(user_id)
         return list(self.storage["users"].values())
 

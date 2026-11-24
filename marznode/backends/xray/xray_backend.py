@@ -9,11 +9,6 @@ from marznode.backends.abstract_backend import VPNBackend
 from marznode.backends.xray._config import XrayConfig
 from marznode.backends.xray._runner import XrayCore
 from marznode.backends.xray.api import XrayAPI
-from marznode.backends.xray.api.exceptions import (
-    EmailExistsError,
-    EmailNotFoundError,
-    TagNotFoundError,
-)
 from marznode.backends.xray.api.types.account import accounts_map
 from marznode.config import XRAY_RESTART_ON_FAILURE, XRAY_RESTART_ON_FAILURE_INTERVAL
 from marznode.models import User, Inbound
@@ -69,7 +64,12 @@ class XrayBackend(VPNBackend):
     async def add_storage_users(self):
         for inbound in self._inbounds:
             for user in await self._storage.list_inbound_users(inbound.tag):
-                await self.add_user(user, inbound)
+                try:
+                    await self.add_user(user, inbound)
+                except OSError:
+                    logger.exception(
+                        "Failed to restore user %s to inbound %s", user.id, inbound.tag
+                    )
 
     async def _restart_on_failure(self):
         while True:
@@ -128,21 +128,11 @@ class XrayBackend(VPNBackend):
             flow=flow,
         )
 
-        try:
-            await self._api.add_inbound_user(inbound.tag, user_account)
-        except (EmailExistsError, TagNotFoundError):
-            raise
-        except OSError:
-            logger.warning("user addition requested when xray api is down")
+        await self._api.add_inbound_user(inbound.tag, user_account)
 
     async def remove_user(self, user: User, inbound: Inbound):
         email = f"{user.id}.{user.username}"
-        try:
-            await self._api.remove_inbound_user(inbound.tag, email)
-        except (EmailNotFoundError, TagNotFoundError):
-            raise
-        except OSError:
-            logger.warning("user removal requested when xray api is down")
+        await self._api.remove_inbound_user(inbound.tag, email)
 
     async def get_usages(self, reset: bool = True) -> dict[int, int]:
         try:

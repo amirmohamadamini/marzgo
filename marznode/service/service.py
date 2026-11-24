@@ -3,6 +3,7 @@ The grpc Service to add/update/delete users
 Right now it only supports Xray but that is subject to change
 """
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
@@ -29,7 +30,7 @@ from .service_pb2 import (
     UsersStats,
     LogLine,
 )
-from ..models import User, Inbound as InboundModel
+from ..models import User
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class MarzService(MarzServiceBase):
     def __init__(self, storage: BaseStorage, backends: dict[str, VPNBackend]):
         self._backends = backends
         self._storage = storage
+        self._user_sync_lock = asyncio.Lock()
 
     def _resolve_tag(self, inbound_tag: str) -> VPNBackend:
         for backend in self._backends.values():
@@ -47,60 +49,50 @@ class MarzService(MarzServiceBase):
                 return backend
         raise
 
-    async def _add_user(self, user: User, inbounds: list[Inbound]):
-        for inbound in inbounds:
-            backend = self._resolve_tag(inbound.tag)
-            logger.debug("adding user `%s` to inbound `%s`", user.username, inbound.tag)
-            await backend.add_user(user, inbound)
+    async def _sync_user_inbounds(self, user: User, tags: list[str]):
+        stored_user = await self._storage.list_users(user.id)
+        if stored_user is not None:
+            user = stored_user
+        current = {inbound.tag: inbound for inbound in user.inbounds}
+        desired = await self._storage.list_inbounds(tag=list(dict.fromkeys(tags)))
+        desired_tags = {inbound.tag for inbound in desired}
 
-    async def _remove_user(self, user: User, inbounds: list[InboundModel]):
-        for inbound in inbounds:
+        # Record each confirmed change so a retry resumes after the last success.
+        for inbound in list(current.values()):
+            if inbound.tag in desired_tags:
+                continue
             backend = self._resolve_tag(inbound.tag)
             logger.debug(
                 "removing user `%s` from inbound `%s`", user.username, inbound.tag
             )
             await backend.remove_user(user, inbound)
+            del current[inbound.tag]
+            await self._storage.update_user_inbounds(user, list(current.values()))
+        for inbound in desired:
+            if inbound.tag in current:
+                continue
+            backend = self._resolve_tag(inbound.tag)
+            logger.debug("adding user `%s` to inbound `%s`", user.username, inbound.tag)
+            await backend.add_user(user, inbound)
+            current[inbound.tag] = inbound
+            await self._storage.update_user_inbounds(user, list(current.values()))
+
+        if not tags and stored_user is not None:
+            await self._storage.remove_user(user)
+        elif tags and not desired and stored_user is None:
+            await self._storage.update_user_inbounds(user, [])
 
     async def _update_user(self, user_data: UserData):
-        user = user_data.user
-        user = User(id=user.id, username=user.username, key=user.key)
-        storage_user = await self._storage.list_users(user.id)
-        if not storage_user and len(user_data.inbounds) > 0:
-            """add the user in case there isn't any currently
-            and the inbounds is non-empty"""
-            inbound_tags = [i.tag for i in user_data.inbounds]
-            inbound_additions = await self._storage.list_inbounds(tag=inbound_tags)
-            await self._add_user(user, inbound_additions)
-            await self._storage.update_user_inbounds(
-                user,
-                [i for i in inbound_additions],
-            )
-            return
-        elif not user_data.inbounds and storage_user:
-            """remove in case we have the user but client has sent
-            us an empty list of inbounds"""
-            await self._remove_user(storage_user, storage_user.inbounds)
-            return await self._storage.remove_user(user)
-        elif not user_data.inbounds and not storage_user:
-            """we're asked to remove a user which we don't have, just pass."""
-            return
-
-        """otherwise synchronize the user with what 
-        the client has sent us"""
-        storage_tags = {i.tag for i in storage_user.inbounds}
-        new_tags = {i.tag for i in user_data.inbounds}
-        added_tags = new_tags - storage_tags
-        removed_tags = storage_tags - new_tags
-        new_inbounds = await self._storage.list_inbounds(tag=list(new_tags))
-        added_inbounds = await self._storage.list_inbounds(tag=list(added_tags))
-        removed_inbounds = await self._storage.list_inbounds(tag=list(removed_tags))
-        await self._remove_user(storage_user, removed_inbounds)
-        await self._add_user(storage_user, added_inbounds)
-        await self._storage.update_user_inbounds(storage_user, new_inbounds)
+        data = user_data.user
+        user = User(id=data.id, username=data.username, key=data.key)
+        await self._sync_user_inbounds(
+            user, [inbound.tag for inbound in user_data.inbounds]
+        )
 
     async def SyncUsers(self, stream: Stream[UserData, Empty]) -> None:
         async for user_data in stream:
-            await self._update_user(user_data)
+            async with self._user_sync_lock:
+                await self._update_user(user_data)
 
     async def FetchBackends(
         self,
@@ -126,13 +118,13 @@ class MarzService(MarzServiceBase):
         stream: Stream[UsersData, Empty],
     ) -> None:
         users_data = (await stream.recv_message()).users_data
-        for user_data in users_data:
-            await self._update_user(user_data)
-        user_ids = {user_data.user.id for user_data in users_data}
-        for storage_user in await self._storage.list_users():
-            if storage_user.id not in user_ids:
-                await self._remove_user(storage_user, storage_user.inbounds)
-                await self._storage.remove_user(storage_user)
+        async with self._user_sync_lock:
+            for user_data in users_data:
+                await self._update_user(user_data)
+            user_ids = {user_data.user.id for user_data in users_data}
+            for storage_user in await self._storage.list_users():
+                if storage_user.id not in user_ids:
+                    await self._sync_user_inbounds(storage_user, [])
         await stream.send_message(Empty())
 
     async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
