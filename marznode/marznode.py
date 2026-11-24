@@ -79,9 +79,13 @@ async def main():
     server = Server([service, Health()])
     try:
         with graceful_exit([server]):
-            await server.start(config.SERVICE_ADDRESS, config.SERVICE_PORT, ssl=ssl_context)
+            await server.start(
+                config.SERVICE_ADDRESS, config.SERVICE_PORT, ssl=ssl_context
+            )
             logger.info(
-                "Node service running on %s:%i", config.SERVICE_ADDRESS, config.SERVICE_PORT
+                "Node service running on %s:%i",
+                config.SERVICE_ADDRESS,
+                config.SERVICE_PORT,
             )
             await server.wait_closed()
     finally:

@@ -65,11 +65,12 @@ class UserSync:
                 await asyncio.sleep(delay)
                 for uid in list(self._retry_ids):
                     async with self.lock:
-                        if uid in self._retry_ids:
-                            try:
-                                await self.reconcile(uid)
-                            except Exception:
-                                logger.exception("Xray membership retry failed for user %s", uid)
+                        if uid not in self._retry_ids:
+                            continue
+                        try:
+                            await self.reconcile(uid)
+                        except Exception:
+                            logger.exception("Xray membership retry failed for user %s", uid)
                 delay = min(delay * 2, self.RETRY_MAX_DELAY)
         finally:
             self._retry_task = None
@@ -79,6 +80,7 @@ class UserSync:
         if self._retry_task is not None:
             self._retry_task.cancel()
             await asyncio.gather(self._retry_task, return_exceptions=True)
+            self._retry_task = None
         self._retry_ids.clear()
 
     def _backend(self, tag: str):
@@ -185,8 +187,6 @@ class UserSync:
         for uid, (_, tags) in list(self.targets.items()):
             if uid in affected or any(backend.contains_tag(tag) for tag in tags):
                 try:
-                    error = await self.reconcile(uid)
-                    if error is not None:
-                        logger.warning("Deferred Xray membership restore for user %s", uid)
+                    await self.reconcile(uid)
                 except RESTORE_ERRORS:
                     logger.exception("Failed to restore Xray memberships for user %s", uid)
