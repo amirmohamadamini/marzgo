@@ -12,7 +12,7 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
         startup_waits = []
 
         async def wait_for(awaitable, timeout):
-            if timeout != 1:  # shutdown uses a separate 1-second deadline
+            if not server.start.await_count:
                 startup_waits.append(timeout)
                 if not stop_early:
                     awaitable.close()
@@ -30,7 +30,9 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
                 patch.object(marznode.os.path, "isfile", return_value=True)
             )
             stack.enter_context(patch.object(marznode.asyncio, "wait_for", wait_for))
-            stack.enter_context(patch.object(marznode.asyncio, "Event", return_value=stopped))
+            stack.enter_context(
+                patch.object(marznode.asyncio, "Event", return_value=stopped)
+            )
             stack.enter_context(
                 patch.multiple(
                     marznode,
