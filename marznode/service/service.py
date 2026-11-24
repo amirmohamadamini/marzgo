@@ -6,6 +6,7 @@ Right now it only supports Xray but that is subject to change
 import json
 import logging
 from collections import defaultdict
+from time import monotonic, process_time
 
 from grpclib import GRPCError, Status
 from grpclib.server import Stream
@@ -39,6 +40,7 @@ class MarzService(MarzServiceBase):
     """Add/Update/Delete users based on calls from the client"""
 
     def __init__(self, storage: BaseStorage, backends: dict[str, VPNBackend]):
+        self._started_at = monotonic()
         self._backends = backends
         self._storage = storage
         self._user_sync = UserSync(storage, backends)
@@ -81,6 +83,25 @@ class MarzService(MarzServiceBase):
         stream: Stream[UsersData, Empty],
     ) -> None:
         users_data = (await stream.recv_message()).users_data
+        started = monotonic()
+        cpu = process_time()
+        logger.info(
+            "Received user snapshot: users=%d memberships=%d service_age_s=%.3f",
+            len(users_data), sum(len(item.inbounds) for item in users_data),
+            started - self._started_at,
+        )
+        outcome = "incomplete"
+        try:
+            await self._repopulate_users(users_data)
+            outcome = "applied"
+        finally:
+            logger.info(
+                "User snapshot %s: elapsed_s=%.3f node_cpu_s=%.3f",
+                outcome, monotonic() - started, process_time() - cpu,
+            )
+        await stream.send_message(Empty())
+
+    async def _repopulate_users(self, users_data):
         async with self._user_sync.lock:
             requested = {item.user.id for item in users_data}
             for user_data in users_data:
@@ -94,7 +115,6 @@ class MarzService(MarzServiceBase):
                     self._user_sync.set_target(user, [])
             for uid in list(self._user_sync.targets):
                 await self._user_sync.reconcile(uid)
-        await stream.send_message(Empty())
 
     async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
         await stream.recv_message()

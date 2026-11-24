@@ -92,8 +92,11 @@ class XrayBackend(VPNBackend):
             self.save_config(json.dumps(json.loads(backend_config), indent=2))
         xray_api_port = find_free_port()
         self._config = XrayConfig(backend_config, api_port=xray_api_port)
+        new_tags = {i["tag"] for i in self._config.inbounds}
+        for tag in self._inbound_tags - new_tags:
+            self._storage.remove_inbound(tag)
         self._config.register_inbounds(self._storage)
-        self._inbound_tags = {i["tag"] for i in self._config.inbounds}
+        self._inbound_tags = new_tags
         self._inbounds = list(self._config.list_inbounds())
         self._api = XrayAPI("127.0.0.1", xray_api_port)
         await self._runner.start(self._config)
@@ -110,7 +113,7 @@ class XrayBackend(VPNBackend):
             if not backend_config:
                 await self._runner.restart(self._config)
             else:
-                await self.stop()
+                await self._runner.stop()
                 await self.start(backend_config)
             await self.add_storage_users()
 
