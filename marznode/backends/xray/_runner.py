@@ -5,8 +5,14 @@ import atexit
 import logging
 import re
 from collections import deque
+from contextlib import suppress
 
-from anyio import create_memory_object_stream, ClosedResourceError, BrokenResourceError
+from anyio import (
+    BrokenResourceError,
+    ClosedResourceError,
+    WouldBlock,
+    create_memory_object_stream,
+)
 from anyio.streams.memory import MemoryObjectReceiveStream
 
 from ._config import XrayConfig
@@ -34,54 +40,59 @@ class XrayCore:
         atexit.register(lambda: asyncio.run(self.stop()) if self.running else None)
 
     async def start(self, config: XrayConfig):
-        if self.running is True:
+        if self.running:
             raise RuntimeError("Xray is started already")
 
         if config.get("log", {}).get("loglevel") in ("none", "error"):
             config["log"]["loglevel"] = "warning"
 
-        cmd = [self.executable_path, "run", "-config", "stdin:"]
-        self._process = await asyncio.create_subprocess_shell(
-            " ".join(cmd),
+        process = await asyncio.create_subprocess_exec(
+            self.executable_path,
+            "run",
+            "-config",
+            "stdin:",
             env=self._env,
             stdin=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
         )
-        self._process.stdin.write(str.encode(config.to_json()))
-        await self._process.stdin.drain()
-        self._process.stdin.close()
-        await self._process.stdin.wait_closed()
+        self._process = process
+        process.stdin.write(str.encode(config.to_json()))
+        await process.stdin.drain()
+        process.stdin.close()
+        await process.stdin.wait_closed()
         logger.info("Xray core %s started", self.version)
 
         logs_stm = self.get_logs_stm()
-        asyncio.create_task(self.__capture_process_logs())
+        asyncio.create_task(self.__capture_process_logs(process))
 
         async def reach_startup_result(stream):
             async for line in stream:
                 if line == b"" or re.match(
                     r".*\[Warning] core: Xray \d+\.\d+\.\d+ started", line.decode()
                 ):  # either start or die
-                    logs_stm.close()
                     return
 
-        try:
-            await asyncio.wait_for(reach_startup_result(logs_stm), timeout=4)
-        except asyncio.TimeoutError:
-            pass
+        async with logs_stm:
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(reach_startup_result(logs_stm), timeout=4)
 
     async def stop(self):
         """stops xray if it is started"""
-        if not self.running:
+        process = self._process
+        self._process = None
+        if process is None or process.returncode is not None:
             return
 
-        self._process.terminate()
+        with suppress(ProcessLookupError):
+            process.terminate()
         try:
-            await asyncio.wait_for(self._process.wait(), timeout=3)
+            await asyncio.wait_for(process.wait(), timeout=3)
         except asyncio.TimeoutError:
             logger.debug("killing xray process")
-            self._process.kill()
-        self._process = None
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
 
     async def restart(self, config: XrayConfig):
         """restart xray"""
@@ -96,25 +107,21 @@ class XrayCore:
         finally:
             self.restarting = False
 
-    async def __capture_process_logs(self):
-        """capture the logs, push it into the stream, and store it in the deck
-        note that the stream blocks sending if it's full, so a deck is necessary"""
-        process = self._process
+    async def __capture_process_logs(self, process):
+        """Keep draining the process pipes even when a log reader falls behind."""
+
         async def capture_stream(stream):
             while True:
                 output = await stream.readline()
-                for stm in self._snd_streams:
+                for stm in self._snd_streams.copy():
                     try:
-                        await stm.send(output)
-                    except (ClosedResourceError, BrokenResourceError):
-                        try:
-                            self._snd_streams.remove(stm)
-                        except ValueError:
-                            pass
+                        stm.send_nowait(output)
+                    except WouldBlock:
                         continue
+                    except (ClosedResourceError, BrokenResourceError):
+                        self._snd_streams.remove(stm)
                 self._logs_buffer.append(output)
                 if output == b"":
-                    """break in case of eof"""
                     return
 
         await asyncio.gather(
@@ -123,10 +130,11 @@ class XrayCore:
 
         await process.communicate()
         logger.warning("Xray stopped/died")
-        self.stop_event.set()
+        if self._process is process:
+            self.stop_event.set()
 
     def get_logs_stm(self) -> MemoryObjectReceiveStream:
-        new_snd_stm, new_rcv_stm = create_memory_object_stream()
+        new_snd_stm, new_rcv_stm = create_memory_object_stream(self._logs_buffer.maxlen)
         self._snd_streams.append(new_snd_stm)
         return new_rcv_stm
 
@@ -137,4 +145,8 @@ class XrayCore:
 
     @property
     def running(self):
-        return self._process and self._process.returncode is None
+        return self._process is not None and self._process.returncode is None
+
+    @property
+    def failed(self):
+        return self._process is not None and self._process.returncode is not None

@@ -6,7 +6,7 @@ from marznode.backends.xray.api.exceptions import EmailExistsError, EmailNotFoun
 from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.models import Inbound, User
 from marznode.service import service_pb2
-from marznode.service.service import MarzService
+from marznode.service.service import MarzService, XRAY_SNAPSHOT_BATCH_SIZE
 from marznode.storage.memory import MemoryStorage
 from marznode.utils.key_gen import generate_uuid
 
@@ -260,6 +260,99 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
             self.accounts(self.user, "first") | self.accounts(other, "second")
         )
         stream.send_message.assert_not_awaited()
+
+    def cold_snapshot(self):
+        users_data = []
+        for uid in range(1, XRAY_SNAPSHOT_BATCH_SIZE + 2):
+            user = User(id=uid, username=f"user{uid}", key=f"{uid:032x}")
+            users_data.append(self.user_data("first", "second", user=user))
+        return self.snapshot(*users_data)
+
+    async def test_permanent_snapshot_error_waits_for_in_flight_user(self):
+        other = User(id=2, username="other", key=UPDATED_KEY)
+        self.api.users.update(self.accounts(self.user, "first"))
+        original_add = self.api.add_inbound_user
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_add(tag, account):
+            if tag == "second":
+                started.set()
+                await release.wait()
+            await original_add(tag, account)
+
+        self.api.add_inbound_user = delayed_add
+        stream = self.snapshot(self.user_data("first"), self.user_data("second", user=other))
+        task = asyncio.create_task(self.service.RepopulateUsers(stream))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=2)
+            self.assertTrue(self.service._user_sync.lock.locked())
+        finally:
+            release.set()
+            with self.assertRaises(EmailExistsError):
+                await task
+        stream.send_message.assert_not_awaited()
+        self.assertIsNone(await self.storage.list_users(self.user.id))
+        self.assertEqual((await self.storage.list_users(other.id)).inbounds, [self.inbounds["second"]])
+
+    async def test_cold_snapshot_limits_calls_and_precedes_incremental_disable(self):
+        original_add = self.api.add_inbound_user
+        batch_started, release = asyncio.Event(), asyncio.Event()
+        active = 0
+        peak = 0
+
+        async def delayed_add(tag, account):
+            nonlocal active, peak
+            active += 1
+            try:
+                peak = max(active, peak)
+                if active == XRAY_SNAPSHOT_BATCH_SIZE:
+                    batch_started.set()
+                await release.wait()
+                await original_add(tag, account)
+            finally:
+                active -= 1
+
+        self.api.add_inbound_user = delayed_add
+        stream = self.cold_snapshot()
+        task = asyncio.create_task(self.service.RepopulateUsers(stream))
+        try:
+            await asyncio.wait_for(batch_started.wait(), timeout=2)
+            disable = asyncio.create_task(self.sync())
+            await asyncio.sleep(0)
+            self.assertFalse(disable.done())
+        finally:
+            release.set()
+            await task
+        await disable
+        self.assertEqual(peak, XRAY_SNAPSHOT_BATCH_SIZE)
+        stream.send_message.assert_awaited_once()
+        self.assertIsNone(await self.storage.list_users(1))
+        self.assertEqual(len(self.api.users), 2 * XRAY_SNAPSHOT_BATCH_SIZE)
+
+    async def test_cancelled_cold_snapshot_drains_calls_before_next_snapshot(self):
+        original_add = self.api.add_inbound_user
+        batch_started = asyncio.Event()
+
+        async def lose_reply(tag, account):
+            await original_add(tag, account)
+            if len(self.api.users) == XRAY_SNAPSHOT_BATCH_SIZE:
+                batch_started.set()
+            await asyncio.Future()
+
+        self.api.add_inbound_user = lose_reply
+        stream = self.cold_snapshot()
+        task = asyncio.create_task(self.service.RepopulateUsers(stream))
+        try:
+            await asyncio.wait_for(batch_started.wait(), timeout=2)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        stream.send_message.assert_not_awaited()
+        await self.service.RepopulateUsers(self.snapshot())
+        self.assertEqual(self.api.users, {})
+        self.assertEqual(await self.storage.list_users(), [])
 
     async def test_repopulate_retries_snapshot_after_lost_remove_reply(self):
         await self.sync("first")

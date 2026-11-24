@@ -30,8 +30,14 @@ def get_x25519(xray_path: str, private_key: str = None) -> Dict[str, str] | None
     if private_key:
         cmd.extend(["-i", private_key])
     output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode("utf-8")
-    match = re.match(r"Private key: (.+)\nPublic key: (.+)", output)
-    if match:
-        private, public = match.groups()
+    fields = dict(
+        line.split(": ", 1) for line in output.splitlines() if ": " in line
+    )
+    private = fields.get("PrivateKey") or fields.get("Private key")
+    public = (
+        fields.get("Password (PublicKey)") or fields.get("Password")
+        or fields.get("PublicKey") or fields.get("Public key")
+    )
+    if private and public:
         return {"private_key": private, "public_key": public}
-    return None
+    raise ValueError("Unrecognized key labels in Xray x25519 output")

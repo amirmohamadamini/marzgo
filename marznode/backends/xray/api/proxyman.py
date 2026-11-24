@@ -1,5 +1,7 @@
 """Methods to update Xray-core users/inbounds"""
 
+from functools import cached_property
+
 import grpclib
 
 from .base import XrayAPIBase
@@ -23,10 +25,13 @@ MEMBERSHIP_TIMEOUT = 5.0
 class Proxyman(XrayAPIBase):
     """Implements methods to update Xray-core users/inbounds"""
 
+    @cached_property
+    def _handler(self):
+        return command_grpc.HandlerServiceStub(self._channel)
+
     async def __alter_inbound(self, tag: str, operation: TypedMessage) -> None:
-        stub = command_grpc.HandlerServiceStub(self._channel)
         try:
-            await stub.AlterInbound(
+            await self._handler.AlterInbound(
                 command_pb2.AlterInboundRequest(tag=tag, operation=operation),
                 timeout=MEMBERSHIP_TIMEOUT,
             )

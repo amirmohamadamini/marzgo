@@ -1,0 +1,64 @@
+import asyncio
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from marznode.backends.xray.xray_backend import XrayBackend
+from marznode.storage.memory import MemoryStorage
+
+
+class XrayLifecycleTest(unittest.IsolatedAsyncioTestCase):
+    async def test_restarts_with_unread_logs_and_stays_down_on_explicit_stop(self):
+        create_process = asyncio.create_subprocess_exec
+
+        async def start_test_process(*args, **kwargs):
+            return await create_process(
+                sys.executable,
+                "-u",
+                "-c",
+                "import sys, time\n"
+                "sys.stdin.read()\n"
+                "print('[Warning] core: Xray 1.2.3 started')\n"
+                "print('extra log line\\n' * 200)\n"
+                "time.sleep(60)\n",
+                **kwargs,
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("marznode.backends.xray._runner.get_version", return_value="1.2.3"),
+            patch(
+                "marznode.backends.xray._runner.asyncio.create_subprocess_exec",
+                side_effect=start_test_process,
+            ),
+            patch("marznode.backends.xray.xray_backend.XRAY_RESTART_ON_FAILURE", True),
+            patch("marznode.backends.xray.xray_backend.XRAY_RESTART_ON_FAILURE_INTERVAL", 0),
+        ):
+            config = Path(directory) / "xray.json"
+            config.write_text('{"inbounds": []}')
+            backend = XrayBackend("xray", directory, str(config), MemoryStorage())
+            restored = asyncio.Event()
+
+            async def restore(_backend):
+                restored.set()
+
+            backend.configure_user_replay(asyncio.Lock(), restore)
+            with backend._runner.get_logs_stm():
+                try:
+                    await asyncio.wait_for(backend.start(), timeout=2)
+                    process = backend._runner._process
+                    process.kill()
+
+                    await asyncio.wait_for(restored.wait(), timeout=2)
+                    self.assertIsNot(backend._runner._process, process)
+                    self.assertTrue(backend.running)
+                    restored.clear()
+                    await backend.stop()
+
+                    with self.assertRaises(asyncio.TimeoutError):
+                        await asyncio.wait_for(restored.wait(), timeout=0.1)
+                    self.assertFalse(backend.running)
+                finally:
+                    await backend.stop()

@@ -3,6 +3,7 @@ The grpc Service to add/update/delete users
 Right now it only supports Xray but that is subject to change
 """
 
+import asyncio
 import json
 import logging
 from collections import defaultdict
@@ -12,6 +13,7 @@ from grpclib import GRPCError, Status
 from grpclib.server import Stream
 
 from marznode.backends.abstract_backend import VPNBackend
+from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.storage import BaseStorage
 from .user_sync import UserSync
 from .service_grpc import MarzServiceBase
@@ -34,6 +36,7 @@ from .service_pb2 import (
 from ..models import User
 
 logger = logging.getLogger(__name__)
+XRAY_SNAPSHOT_BATCH_SIZE = 32
 
 
 class MarzService(MarzServiceBase):
@@ -106,23 +109,50 @@ class MarzService(MarzServiceBase):
 
     async def _repopulate_users(self, users_data):
         async with self._user_sync.lock:
+            stored_users = await self._storage.list_users()
+            cold_xray = (
+                not self._user_sync.targets
+                and not stored_users
+                and all(isinstance(b, XrayBackend) for b in self._backends.values())
+            )
             requested = {item.user.id for item in users_data}
             for user_data in users_data:
                 self._set_user_target(user_data)
-            for user in await self._storage.list_users():
+            for user in stored_users:
                 if user.id not in requested:
                     self._user_sync.set_target(user, [])
             # Include an unconfirmed first add, even if storage never saw it.
             for uid, (user, _) in list(self._user_sync.targets.items()):
                 if uid not in requested:
                     self._user_sync.set_target(user, [])
+            uids = list(self._user_sync.targets)
+            if cold_xray and len(uids) > 1:
+                await self._reconcile_cold_xray(uids)
+                return
             first_error = None
-            for uid in list(self._user_sync.targets):
+            for uid in uids:
                 error = await self._user_sync.reconcile(uid)
                 if first_error is None:
                     first_error = error
             if first_error is not None:
                 raise first_error
+
+    async def _reconcile_cold_xray(self, uids: list[int]):
+        first_error = None
+        for start in range(0, len(uids), XRAY_SNAPSHOT_BATCH_SIZE):
+            batch = [
+                asyncio.create_task(self._user_sync.reconcile(uid))
+                for uid in uids[start : start + XRAY_SNAPSHOT_BATCH_SIZE]
+            ]
+            # Drain all in-flight work before a permanent error releases the
+            # lock to a newer snapshot, stream update, or core restart.
+            await asyncio.gather(*batch, return_exceptions=True)
+            for task in batch:
+                error = task.result()
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
 
     async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
         await stream.recv_message()

@@ -78,8 +78,7 @@ class XrayBackend(VPNBackend):
             if XRAY_RESTART_ON_FAILURE:
                 await asyncio.sleep(XRAY_RESTART_ON_FAILURE_INTERVAL)
                 async with self._restart_lock, self._user_sync_lock:
-                    # A planned restart may already have replaced the dead core.
-                    if not self.running:
+                    if self._runner.failed:
                         logger.warning("Restarting Xray after unexpected stop")
                         await self.start()
                         await self.add_storage_users()
@@ -102,11 +101,12 @@ class XrayBackend(VPNBackend):
         await self._runner.start(self._config)
 
     async def stop(self):
-        await self._runner.stop()
-        for tag in self._inbound_tags:
-            self._storage.remove_inbound(tag)
-        self._inbound_tags = set()
-        self._inbounds = set()
+        async with self._restart_lock, self._user_sync_lock:
+            await self._runner.stop()
+            for tag in self._inbound_tags:
+                self._storage.remove_inbound(tag)
+            self._inbound_tags = set()
+            self._inbounds = []
 
     async def restart(self, backend_config: str | None) -> list[Inbound] | None:
         async with self._restart_lock, self._user_sync_lock:
