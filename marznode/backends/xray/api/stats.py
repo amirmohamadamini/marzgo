@@ -1,6 +1,7 @@
 """Construct types and a class for getting statistics from Xray-core"""
 
 # pylint: disable=E1101
+from collections import defaultdict
 from dataclasses import dataclass
 
 import grpclib
@@ -89,9 +90,9 @@ class Stats(XrayAPIBase):
             uptime=response.Uptime,
         )
 
-    async def __query_stats(
+    async def _query_stats_response(
         self, pattern: str, reset: bool = False
-    ) -> list[StatResponse]:
+    ) -> command_pb2.QueryStatsResponse:
         """Get statistics from Xray-core
 
         Args:
@@ -99,12 +100,15 @@ class Stats(XrayAPIBase):
             reset: whether to reset xray statistics or not."""
         try:
             stub = command_grpc.StatsServiceStub(self._channel)
-            response = await stub.QueryStats(
+            return await stub.QueryStats(
                 command_pb2.QueryStatsRequest(pattern=pattern, reset=reset)
             )
 
         except grpclib.exceptions.GRPCError as error:
             raise RelatedError(error) from error
+
+    async def __query_stats(self, pattern: str, reset: bool = False) -> list[StatResponse]:
+        response = await self._query_stats_response(pattern, reset=reset)
         results = []
         for stat in response.stat:
             type_, name, _, link = stat.name.split(">>>")
@@ -114,6 +118,23 @@ class Stats(XrayAPIBase):
     async def get_users_stats(self, reset: bool = False) -> list[StatResponse]:
         """returns statistics of all users"""
         return await self.__query_stats("user>>>", reset=reset)
+
+    async def get_user_usages(self, reset: bool = False) -> dict[int, int]:
+        """Sum all user counters by the numeric ID in their Xray email."""
+        response = await self._query_stats_response("user>>>", reset=reset)
+        usages = defaultdict(int)
+        counters = iter(response.stat)
+        for stat in counters:
+            _, email, _, _ = stat.name.split(">>>")
+            try:
+                uid = int(email.split(".", 1)[0])
+            except ValueError:
+                # Validate all counter names before propagating an invalid ID.
+                for remaining in counters:
+                    _, _, _, _ = remaining.name.split(">>>")
+                raise
+            usages[uid] += stat.value
+        return usages
 
     async def get_inbounds_stats(self, reset: bool = False) -> list[StatResponse]:
         """returns statistics of all inbounds"""

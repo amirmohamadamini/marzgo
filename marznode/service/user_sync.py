@@ -141,9 +141,19 @@ class UserSync:
         self._retry_ids.discard(uid)
         user, tags = self.targets[uid]
         stored = await self.storage.list_users(uid)
-        current = {i.tag: i for i in stored.inbounds} if stored else {}
-        desired = {i.tag: i for i in await self.storage.list_inbounds(tag=tags)}
+        inbounds = await self.storage.list_inbounds(tag=tags)
         pending = self.uncertain.get(uid, {})
+        if (
+            stored is not None
+            and not pending
+            and inbounds
+            and stored.username == user.username
+            and stored.key == user.key
+            and stored.inbounds == inbounds
+        ):
+            return None
+        current = {i.tag: i for i in stored.inbounds} if stored else {}
+        desired = {i.tag: i for i in inbounds}
         # A lost first add can leave a real account without a storage entry.
         # Remove every obsolete identity before installing new credentials.
         for tag in dict.fromkeys((*current, *pending)):

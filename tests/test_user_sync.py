@@ -231,6 +231,19 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         await self.sync("first")
         await self.assert_membership("first")
 
+    async def test_warm_snapshot_restores_matching_storage_after_lost_remove_reply(self):
+        stream = self.snapshot(self.user_data("first"))
+        await self.service.RepopulateUsers(stream)
+        self.api.lose_next_reply = True
+        await self.sync()
+        stored = await self.storage.list_users(self.user.id)
+        self.assertEqual(stored.inbounds, [self.inbounds["first"]])
+        self.assertEqual(self.api.users, {})
+
+        await self.service.RepopulateUsers(stream)
+        await self.assert_membership("first")
+        self.assertFalse(self.service._user_sync.uncertain)
+
     async def test_repopulate_retries_snapshot_after_lost_add_reply(self):
         stream = self.snapshot(self.user_data("first", "second"))
         self.api.lose_next_reply = True

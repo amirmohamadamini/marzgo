@@ -11,7 +11,7 @@ from grpclib.server import Server
 
 from marznode.backends.hysteria2 import hysteria2_backend
 from marznode.backends.xray import xray_backend
-from marznode.models import Inbound
+from marznode.models import Inbound, User
 from marznode.service import service_pb2 as pb
 from marznode.service.service import MarzService
 from marznode.service.service_grpc import MarzServiceStub
@@ -96,6 +96,24 @@ class ServiceContractTest(unittest.IsolatedAsyncioTestCase):
         self.storage.replace_inbounds(other, [self.inbound])
         self.assertIsNone(await self.storage.list_users(1))
         self.assertEqual(self.service._user_sync.targets, {})
+
+    async def test_bulk_retirement_preserves_other_backend_and_membership_order(self):
+        other = Mock()
+        keep, drop = [
+            Inbound(tag=tag, protocol="vless", config={}) for tag in ("keep", "drop")
+        ]
+        foreign = Inbound(tag="other", protocol="hysteria2", config={})
+        self.storage.replace_inbounds(other, [foreign])
+        self.storage.replace_inbounds(self.backend, [self.inbound, drop, keep])
+        user = User(id=1, username="test", key="key")
+        await self.storage.update_user_inbounds(user, [drop, foreign, self.inbound, keep])
+
+        self.storage.replace_inbounds(self.backend, [keep])
+
+        self.assertEqual(user.inbounds, [foreign, keep])
+        self.assertEqual(await self.storage.list_inbounds(), [foreign, keep])
+        with self.assertRaises(ValueError):
+            self.storage.replace_inbounds(self.backend, [foreign])
 
 
 class RestartCancellationTest(unittest.IsolatedAsyncioTestCase):

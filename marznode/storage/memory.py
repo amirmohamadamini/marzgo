@@ -68,19 +68,26 @@ class MemoryStorage(BaseStorage):
     def replace_inbounds(self, owner: object, inbounds: list[Inbound]) -> None:
         self.validate_inbounds(owner, inbounds)
         new_tags = {i.tag for i in inbounds}
-        for tag, current_owner in list(self._owners.items()):
-            if current_owner is owner and tag not in new_tags:
-                self.remove_inbound(tag)
+        retired = {
+            tag for tag, current_owner in self._owners.items()
+            if current_owner is owner and tag not in new_tags
+        }
+        if retired:
+            self._remove_inbounds(retired)
         for inbound in inbounds:
             self._owners[inbound.tag] = owner
             self.storage["inbounds"][inbound.tag] = inbound
 
     def remove_inbound(self, inbound: Inbound | str) -> None:
         tag = inbound if isinstance(inbound, str) else inbound.tag
-        self._owners.pop(tag, None)
-        self.storage["inbounds"].pop(tag, None)
+        self._remove_inbounds({tag})
+
+    def _remove_inbounds(self, tags: set[str]) -> None:
+        for tag in tags:
+            self._owners.pop(tag, None)
+            self.storage["inbounds"].pop(tag, None)
         for user in self.storage["users"].values():
-            user.inbounds = [inb for inb in user.inbounds if inb.tag != tag]
+            user.inbounds = [inbound for inbound in user.inbounds if inbound.tag not in tags]
 
     async def flush_users(self):
         self.storage["users"] = {}

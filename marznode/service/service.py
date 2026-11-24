@@ -56,6 +56,18 @@ class MarzService(MarzServiceBase):
             self._usage_collection.cancel()
             await asyncio.gather(self._usage_collection, return_exceptions=True)
 
+    def _matches_target(self, user_data: UserData) -> bool:
+        data = user_data.user
+        target = self._user_sync.targets.get(data.id)
+        if target is None:
+            return False
+        user, tags = target
+        return (
+            user.username == data.username
+            and user.key == data.key
+            and tags == [inbound.tag for inbound in user_data.inbounds]
+        )
+
     def _set_user_target(self, user_data: UserData):
         data = user_data.user
         user = User(id=data.id, username=data.username, key=data.key)
@@ -127,6 +139,8 @@ class MarzService(MarzServiceBase):
             )
             requested = {item.user.id for item in users_data}
             for user_data in users_data:
+                if stored_users and self._matches_target(user_data):
+                    continue
                 self._set_user_target(user_data)
             for user in stored_users:
                 if user.id not in requested:
@@ -182,12 +196,10 @@ class MarzService(MarzServiceBase):
             finally:
                 if self._usage_collection.done():
                     self._usage_collection = None
-            response = UsersStats(
-                users_stats=[
-                    UsersStats.UserStats(uid=uid, usage=usage)
-                    for uid, usage in self._pending_usage.items()
-                ]
-            )
+            response = UsersStats()
+            add_sample = response.users_stats.add
+            for uid, usage in self._pending_usage.items():
+                add_sample(uid=uid, usage=usage)
             await stream.send_message(response)
             self._pending_usage.clear()
 

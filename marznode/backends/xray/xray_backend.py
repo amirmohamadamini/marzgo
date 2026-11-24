@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from collections import defaultdict
 
 from grpclib.exceptions import StreamTerminatedError
 
@@ -191,12 +190,7 @@ class XrayBackend(VPNBackend):
 
     async def get_usages(self, reset: bool = True) -> dict[int, int]:
         async with asyncio.timeout(5):
-            api_stats = await self._api.get_users_stats(reset=reset)
-        stats = defaultdict(int)
-        for stat in api_stats:
-            uid = int(stat.name.split(".")[0])
-            stats[uid] += stat.value
-        return stats
+            return await self._api.get_user_usages(reset=reset)
 
     async def get_logs(self, include_buffer: bool = True):
         if include_buffer:
