@@ -36,11 +36,27 @@ Exercise supported Xray account types (VLESS, VMess, Trojan and Shadowsocks), an
 
 ## Running the first milestone
 
-Run the following from the repository root with Go 1.21 or newer:
+Run the following from the repository root with the Go version specified in `go.mod` or newer:
 
 ```sh
 go test ./...
 go test -bench=BenchmarkPlanCold -benchmem ./internal/snapshot
 ```
 
-`internal/snapshot.PlanCold` takes decoded users and the current inbound tag inventory. It prepares desired memberships when both stored users and prior targets are empty. The benchmarks use 3,000 and 10,000 synthetic users with three memberships apiece. Stage 2 will need to reconcile those targets with a running backend.
+`internal/snapshot.PlanCold` takes decoded users and the current inbound tag inventory. It prepares desired memberships when both stored users and prior targets are empty. The benchmarks use 3,000 and 10,000 synthetic users with three memberships apiece. The reconciliation package applies those targets to a running backend.
+
+## Running VLESS membership integration
+
+From this checkout, point `XRAY_BIN` at the Xray executable used on the target node. For the local workspace:
+
+```sh
+XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./integration
+```
+
+The test starts its own loopback Xray process and HTTP origin. It populates 5,000 accounts on one inbound, checks the backend's account count, and exchanges traffic using existing Marznude credentials. It checks the exact mutations for an unchanged snapshot, rotation, revocation and reactivation. It also discards one successful add acknowledgement and exercises explicit retry. Each probe uses a fresh connection. Elapsed times begin with decoded targets in memory.
+
+This milestone targets a running VLESS backend with a known inbound inventory. Management of the backend process, automatic retry scheduling, traffic accounting and the panel gRPC listener are later stages. A fresh backend process needs fresh reconciliation state followed by replay. The Python deployment instructions remain applicable until the Go node passes the panel compatibility gates.
+
+The Xray adapter uses generated management messages from the descriptors already checked into Marznude. To regenerate them, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
+
+On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. Repeat the Python comparison in this workspace with `PYTHONPATH=. ../test-env/bin/python ../marzgo-python-reference.py` from this checkout. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment.

@@ -1,0 +1,231 @@
+// Package integration exercises reconciliation against an external Xray process.
+// From the repository root: XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./integration
+package integration
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"testing"
+	"time"
+
+	"marzgo/internal/reconcile"
+	"marzgo/internal/snapshot"
+	"marzgo/internal/xray"
+)
+
+type measuredBackend struct {
+	*xray.Client
+	adds, removes int
+	dropNextAdd   bool
+}
+
+func (b *measuredBackend) Add(ctx context.Context, u snapshot.Target, tag string) error {
+	b.adds++
+	err := b.Client.Add(ctx, u, tag)
+	if err == nil && b.dropNextAdd {
+		b.dropNextAdd = false
+		return fmt.Errorf("%w: dropped acknowledgement after Xray applied add", reconcile.ErrUncertain)
+	}
+	return err
+}
+
+func (b *measuredBackend) Remove(ctx context.Context, u snapshot.Target, tag string) error {
+	b.removes++
+	return b.Client.Remove(ctx, u, tag)
+}
+
+func TestLiveXray(t *testing.T) {
+	bin := os.Getenv("XRAY_BIN")
+	if bin == "" {
+		t.Skip("set XRAY_BIN to the Xray executable to run the live integration")
+	}
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "marzgo "+r.URL.Path)
+	}))
+	defer origin.Close()
+	target := origin.Listener.Addr().(*net.TCPAddr)
+	api, inbound := startXray(t, bin, target.Port)
+	client, err := xray.New(api, "xxh128", map[string]string{"vpn0": ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	backend := &measuredBackend{Client: client}
+	r := reconcile.New(backend, map[string]struct{}{"vpn0": {}})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	const n = 5000
+	users := make([]snapshot.Target, n)
+	for i := range users {
+		id := uint32(i + 1)
+		users[i] = snapshot.Target{
+			ID:       id,
+			Username: fmt.Sprintf("user%d", i),
+			Key:      fmt.Sprintf("00000000-0000-0000-0000-%012x", id),
+			Tags:     []string{"vpn0"},
+		}
+	}
+	measure := func(name string, adds, removes int, wantErr error, apply func() error) {
+		t.Helper()
+		a, d := backend.adds, backend.removes
+		start := time.Now()
+		err := apply()
+		elapsed := time.Since(start)
+		a, d = backend.adds-a, backend.removes-d
+		t.Logf("%s elapsed=%s add_calls=%d remove_calls=%d", name, elapsed, a, d)
+		if !errors.Is(err, wantErr) || a != adds || d != removes {
+			t.Fatalf("%s: got %d adds, %d removes, error %v; want %d, %d, %v", name, a, d, err, adds, removes, wantErr)
+		}
+	}
+	checkCount := func(want int) {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+api, "-tag=vpn0").CombinedOutput()
+		if err != nil {
+			t.Fatalf("Xray user count: %v, %s", err, out)
+		}
+		var result struct{ Count int }
+		if err := json.Unmarshal(out, &result); err != nil || result.Count != want {
+			t.Fatalf("Xray user count: %s (error %v); want %d", out, err, want)
+		}
+	}
+	// Hex bytes from Python's xxhash.xxh128(key.encode()).digest(), independent of the adapter.
+	const control = "44a38f95fce7c761333dcae11b1c7529"
+	const original = "328eb2e7efa0cf72a4fd145f6b1bc8c6"
+	const rotated = "71c0a803f388ea91c6d902ebfd7d2f3e"
+	probe := func(credential string, allowed bool) {
+		t.Helper()
+		checkVLESS(t, inbound, target.Port, credential, allowed)
+	}
+
+	measure("cold", n, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
+	checkCount(n)
+	probe(control, true)
+	probe(original, true)
+	measure("unchanged", 0, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
+
+	account := users[n-1]
+	account.Key = "00000000-0000-0000-0000-000000001389"
+	measure("rotate", 1, 1, nil, func() error { return r.Update(ctx, account) })
+	probe(original, false)
+	probe(rotated, true)
+
+	disabled := account
+	disabled.Tags = nil
+	measure("revoke", 0, 1, nil, func() error { return r.Update(ctx, disabled) })
+	probe(rotated, false)
+	probe(control, true)
+	checkCount(n - 1)
+	measure("reenable", 1, 0, nil, func() error { return r.Update(ctx, account) })
+	probe(rotated, true)
+	checkCount(n)
+
+	backend.dropNextAdd = true
+	measure("lost-add-reply", 1, 1, reconcile.ErrUncertain, func() error { return r.Update(ctx, users[n-1]) })
+	probe(rotated, false)
+	probe(original, true)
+	measure("retry", 2, 1, nil, func() error { return r.Retry(ctx) })
+	measure("recovered-replay", 0, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
+	checkCount(n)
+	probe(original, true)
+}
+
+func startXray(t *testing.T, bin string, targetPort int) (api, inbound string) {
+	t.Helper()
+	// Reserve distinct ports until both are selected.
+	listeners := make([]net.Listener, 0, 2)
+	for i := 0; i < 2; i++ {
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners = append(listeners, l)
+	}
+	api, inbound = listeners[0].Addr().String(), listeners[1].Addr().String()
+	config := fmt.Sprintf(`{
+		"log":{"loglevel":"warning"},
+		"api":{"tag":"api","listen":%q,"services":["HandlerService"]},
+		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}],
+		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}]
+	}`, api, listeners[1].Addr().(*net.TCPAddr).Port, targetPort)
+	for _, l := range listeners {
+		l.Close()
+	}
+	path := filepath.Join(t.TempDir(), "server.json")
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	cmd := exec.Command(bin, "run", "-c", path)
+	cmd.Stdout, cmd.Stderr = &log, &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Log(log.String())
+		}
+	})
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		c, err := net.DialTimeout("tcp", api, 100*time.Millisecond)
+		if err == nil {
+			c.Close()
+			return api, inbound
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Xray API did not start")
+	return "", ""
+}
+
+// Each probe opens a fresh VLESS TCP connection and requests a unique path from the local HTTP origin.
+func checkVLESS(t *testing.T, inbound string, port int, credential string, allowed bool) {
+	t.Helper()
+	id, err := hex.DecodeString(credential)
+	if err != nil || len(id) != 16 {
+		t.Fatalf("bad test UUID %q: %v", credential, err)
+	}
+	conn, err := net.DialTimeout("tcp4", inbound, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	header := append([]byte{0}, id...) // VLESS version and UUID
+	header = append(header, 0, 1)      // empty addons, TCP command
+	header = binary.BigEndian.AppendUint16(header, uint16(port))
+	header = append(header, 1, 127, 0, 0, 1) // IPv4 origin
+	path := "/" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	request := "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+	if _, err := conn.Write(append(header, request...)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(conn)
+	if !allowed {
+		if len(data) != 0 || (err != nil && !errors.Is(err, syscall.ECONNRESET)) {
+			t.Fatalf("revoked credential: expected EOF/reset without a VLESS response, received %d bytes, error %v", len(data), err)
+		}
+		return
+	}
+	if err != nil || !bytes.HasPrefix(data, []byte("\x00\x00HTTP/1.")) || !bytes.HasSuffix(data, []byte("marzgo "+path)) {
+		t.Fatalf("expected authenticated response from local origin, received %q, error %v", data, err)
+	}
+}
