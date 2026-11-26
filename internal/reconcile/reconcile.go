@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"marzgo/internal/snapshot"
@@ -47,8 +48,7 @@ type Reconciler struct {
 	wake     chan struct{}
 }
 
-// New starts with no dynamically installed accounts. A reconciler belongs to
-// the lifetime of its backend process.
+// New starts with no dynamically installed accounts.
 func New(backend Backend, knownTags map[string]struct{}) *Reconciler {
 	return &Reconciler{
 		backend:  backend,
@@ -131,6 +131,76 @@ func (r *Reconciler) setTarget(user snapshot.Target) {
 		state.dirty = true
 	}
 	state.want = user
+}
+
+// Restart serializes process replacement with every user mutation and retry.
+// The request controls admission. Once admitted, replacement and rollback
+// run under the service lifetime even if the panel disconnects.
+func (r *Reconciler) Restart(request, lifetime context.Context, running func() bool, replace func(context.Context, func() error) error) error {
+	if err := r.lock(request); err != nil {
+		return err
+	}
+	defer r.unlock()
+	// A rejected target (for example a malformed plain UUID) cannot be
+	// restored on either process. Preserve the serving generation until
+	// a corrected snapshot or retry resolves outstanding changes.
+	if running() {
+		for id, state := range r.users {
+			if state.dirty {
+				return fmt.Errorf("user %d has unresolved membership changes", id)
+			}
+		}
+	}
+	err := replace(lifetime, func() error { return r.replay(lifetime) })
+	if err != nil && !running() {
+		// Neither generation survived. Subsequent snapshots must not reuse
+		// any confirmations left by the last, possibly partial replay.
+		r.forgetInstalled()
+	}
+	return err
+}
+
+func (r *Reconciler) forgetInstalled() {
+	clear(r.deferred)
+	for id, state := range r.users {
+		state.members = nil
+		state.dirty = true
+		if len(state.want.Tags) == 0 {
+			delete(r.users, id)
+		}
+	}
+}
+
+// The caller owns the reconciler gate throughout replay. Workers change
+// separate users and preserve each user's tag order. A failure cancels the
+// outstanding calls and joins all workers before the process can roll back.
+func (r *Reconciler) replay(ctx context.Context) error {
+	r.forgetInstalled()
+	ids := slices.Sorted(maps.Keys(r.users))
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var workers sync.WaitGroup
+	// Small snapshots stay sequential. Limit concurrent management calls
+	// on a large cold load so the panel's five-second save includes replay.
+	const batchSize = 64
+	count := min(8, (len(ids)+batchSize-1)/batchSize)
+	for i := range count {
+		workers.Go(func() {
+			for _, id := range ids[i*len(ids)/count : (i+1)*len(ids)/count] {
+				if ctx.Err() != nil {
+					return
+				}
+				state := r.users[id]
+				if err := r.applyUser(ctx, state); err != nil {
+					cancel(fmt.Errorf("user %d: %w", id, err))
+					return
+				}
+				state.dirty = false
+			}
+		})
+	}
+	workers.Wait()
+	return context.Cause(ctx)
 }
 
 // Retry makes one pass over unfinished users using their latest intent.

@@ -121,4 +121,5 @@ async def exercise():
             atexit.unregister(client._close_channel)
 
 
-asyncio.run(exercise())
+if __name__ == "__main__":
+    asyncio.run(exercise())

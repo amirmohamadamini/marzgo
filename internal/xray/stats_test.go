@@ -86,3 +86,42 @@ func TestUsageRequestsResetAndReceivesLargeBatch(t *testing.T) {
 		t.Fatalf("failed read = %v, %v", got, err)
 	}
 }
+
+func TestManagedDrainsAndRetainsUsageBetweenGenerations(t *testing.T) {
+	values := []int64{6, 10, 13}
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		var req wire.QueryStatsRequest
+		if err := stream.RecvMsg(&req); err != nil {
+			return err
+		}
+		if !req.GetReset_() || len(values) == 0 {
+			return status.Error(codes.FailedPrecondition, "unexpected counter read")
+		}
+		n := values[0]
+		values = values[1:]
+		return stream.SendMsg(&wire.QueryStatsResponse{Stat: []*wire.Stat{{Name: "user>>>1.demo>>>traffic>>>uplink", Value: n}}})
+	}))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop()
+	go server.Serve(l)
+	client, err := New(l.Addr().String(), "plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	m := &Managed{Client: client}
+	for range 2 {
+		if err := m.drain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []uint64{16, 13} {
+		got, err := m.Usage(t.Context())
+		if err != nil || got[1] != want {
+			t.Fatalf("usage: got %v %v, want %d", got, err, want)
+		}
+	}
+}

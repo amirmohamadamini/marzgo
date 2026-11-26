@@ -9,7 +9,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 | `marznode/service/service.proto` | Canonical panel protocol. Regenerate the Go panel bindings with `go generate ./internal/panel` after an intentional generator change. |
 | `internal/panel` | Panel RPCs, transport compatibility, error mapping and response delivery. |
 | `internal/snapshot`, `internal/reconcile` | Validate desired users, track confirmed and uncertain operations, and apply updates in order. |
-| `internal/xray` | Xray management calls, account identity and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
+| `internal/xray` | Xray management calls, account identity, managed process replacement and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
 | `integration` | Real Xray traffic, panel client transports, and disposable panel database fixtures. |
 
 ## Contracts to preserve
@@ -17,6 +17,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 - Both the plaintext grpcio monitor and the mutual-TLS grpclib monitor must work. The legacy TLS client omits ALPN. Client certificate verification still applies.
 - The panel removes missing inbound tags from its database during discovery. Preserve tag identity and host/service associations. Reject invalid snapshots before changing membership.
 - Keep PLAIN and XXH128 credentials compatible with existing clients. Distinguish a confirmed change from a lost backend reply, especially across quota resets, key rotation and backend replay.
+- A config save has a five-second panel deadline that includes the follow-up discovery and full user snapshot. Test the stored source, backend readiness and fresh proxy access after a valid and a rejected edit.
 - A destructive traffic-counter read needs a single owner. Test what happens if two panel polls overlap or a caller disappears after the backend resets its counters.
 - State which layer a measurement covers. A decoded-target benchmark and a panel-to-proxy recovery test answer different questions.
 

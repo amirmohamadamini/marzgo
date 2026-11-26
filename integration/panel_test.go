@@ -22,7 +22,8 @@ import (
 	"marzgo/internal/xray"
 )
 
-func TestPanelMembership(t *testing.T) {
+func panelPaths(t *testing.T, scriptName string) (root, python, bin, script string) {
+	t.Helper()
 	if os.Getenv("PANEL_ROOT") == "" {
 		t.Skip("set PANEL_ROOT, PANEL_PYTHON and XRAY_BIN to run the upstream panel integration")
 	}
@@ -42,8 +43,11 @@ func TestPanelMembership(t *testing.T) {
 		}
 		return absolute(path)
 	}
-	root, python, bin := absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN")
-	script := absolute("panel_client.py")
+	return absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN"), absolute(scriptName)
+}
+
+func TestPanelMembership(t *testing.T) {
+	root, python, bin, script := panelPaths(t, "panel_client.py")
 
 	for _, transport := range []string{"grpcio", "grpclib"} {
 		t.Run(transport, func(t *testing.T) {

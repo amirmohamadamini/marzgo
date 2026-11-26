@@ -45,6 +45,9 @@ func New(backend Backend, inventory []*wire.Backend) (*Server, error) {
 	if backend == nil || len(inventory) == 0 {
 		return nil, errors.New("panel requires a backend and its inventory")
 	}
+	if _, managed := backend.(managedBackend); managed && len(inventory) != 1 {
+		return nil, errors.New("a managed backend requires exactly one inventory entry")
+	}
 	names := make(map[string]bool, len(inventory))
 	tags := make(map[string]struct{})
 	for _, item := range inventory {
