@@ -1,256 +1,364 @@
-// Package discovery builds the metadata the panel stores for subscriptions.
 package discovery
 
 import (
-	"bytes"
+	"crypto/ecdh"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
-	"net/url"
-	"path/filepath"
-	"slices"
+	"os"
+	"strconv"
 	"strings"
 
 	"marzgo/internal/panel/wire"
 )
 
-// Xray describes the complete VLESS inventory supported by the Go
-// node. Returning a partial inventory could delete the omitted tags' hosts.
-func Xray(source []byte, version string) (*wire.Backend, map[string]string, error) {
-	var config map[string]json.RawMessage
-	if err := json.Unmarshal(source, &config); err != nil {
-		return nil, nil, fmt.Errorf("Xray source: %w", err)
+// Xray describes every tagged inbound the Python node manages, in source
+// order. Return no inventory if a managed entry cannot be described safely.
+func Xray(source []byte, version string) (*wire.Backend, map[string]AccountProfile, error) {
+	cfg, err := DecodeSource(source)
+	if err != nil {
+		return nil, nil, err
 	}
-	for key := range config {
-		if key != "inbounds" && strings.EqualFold(key, "inbounds") {
-			return nil, nil, errors.New("use canonical Xray key inbounds")
-		}
+	if err := canonicalKeys(cfg, "inbounds"); err != nil {
+		return nil, nil, err
 	}
-	var inbounds []map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(config["inbounds"]))
-	decoder.UseNumber()
-	if err := decoder.Decode(&inbounds); err != nil || len(inbounds) == 0 {
-		return nil, nil, errors.New("expected a nonempty Xray inbounds array")
+	inbounds, ok := cfg["inbounds"].([]any)
+	if !ok {
+		return nil, nil, errors.New("expected an Xray inbounds array")
 	}
 	kind := "xray"
 	backend := &wire.Backend{Name: kind, Type: &kind}
 	if version != "" {
 		backend.Version = &version
 	}
-	flows := make(map[string]string, len(inbounds))
-	for index, in := range inbounds {
-		entry, err := vless(in)
+	profiles := make(map[string]AccountProfile)
+	tags := make(map[string]bool)
+	for i, value := range inbounds {
+		in, ok := value.(map[string]any)
+		if !ok {
+			return nil, nil, fmt.Errorf("Xray inbounds[%d] must be an object", i)
+		}
+		entry, profile, err := describe(in, tags)
 		if err != nil {
-			return nil, nil, fmt.Errorf("Xray inbounds[%d]: %w", index, err)
+			return nil, nil, fmt.Errorf("Xray inbounds[%d]: %w", i, err)
 		}
-		if _, duplicate := flows[entry.Tag]; duplicate {
-			return nil, nil, fmt.Errorf("duplicate Xray inbound tag %q", entry.Tag)
+		if entry != nil {
+			backend.Inbounds = append(backend.Inbounds, entry)
+			profiles[entry.Tag] = profile
 		}
-		backend.Inbounds = append(backend.Inbounds, entry)
-		flows[entry.Tag] = ""
 	}
-	return backend, flows, nil
+	return backend, profiles, nil
 }
 
-func vless(in map[string]any) (*wire.Inbound, error) {
-	if err := only(in, "tag", "protocol", "port", "listen", "settings", "streamSettings", "sniffing"); err != nil {
-		return nil, err
-	}
-	tag, _ := in["tag"].(string)
-	if tag == "" || in["protocol"] != "vless" {
-		return nil, errors.New("expected a tagged VLESS inbound")
-	}
-	number, _ := in["port"].(json.Number)
-	port, err := number.Int64()
-	if err != nil || port < 1 || port > 65535 {
-		return nil, errors.New("expected a single numeric TCP port between 1 and 65535")
-	}
-	if listen, exists := in["listen"]; exists {
-		address, _ := listen.(string)
-		if _, err := netip.ParseAddr(address); err != nil {
-			return nil, errors.New("listen must be an IP address")
-		}
-	}
-	settings, err := object(in, "settings", "clients", "users", "decryption")
-	if err != nil {
-		return nil, err
-	}
-	if settings["decryption"] != "none" {
-		return nil, errors.New("expected VLESS decryption none")
-	}
-	for _, key := range []string{"clients", "users"} {
-		if value, exists := settings[key]; exists {
-			if accounts, ok := value.([]any); !ok || len(accounts) != 0 {
-				return nil, fmt.Errorf("VLESS settings.%s must be an empty array", key)
+func canonicalKeys(obj map[string]any, names ...string) error {
+	for key := range obj {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return fmt.Errorf("use canonical Xray key %s", name)
 			}
 		}
 	}
-	// The Python resolver publishes explicit nulls and empty arrays. Only
-	// subscription fields belong in the panel inventory.
+	return nil
+}
+
+func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountProfile, error) {
+	var profile AccountProfile
+	if err := canonicalKeys(in, "tag", "protocol", "port", "settings", "streamSettings"); err != nil {
+		return nil, profile, err
+	}
+	if _, tagged := in["tag"]; !tagged {
+		return nil, profile, nil
+	}
+	tag, ok := in["tag"].(string)
+	if !ok || tag == "" || tags[tag] {
+		return nil, profile, errors.New("empty, invalid or duplicate Xray inbound tag")
+	}
+	tags[tag] = true
+	protocol, _ := in["protocol"].(string)
+	protocol = strings.ToLower(protocol)
+	switch protocol {
+	case "vmess", "vless", "trojan", "shadowsocks":
+		profile.Protocol = protocol
+	default:
+		// Xray owns utility inbounds (e.g. SOCKS, HTTP, dokodemo-door).
+		// They are preserved in the process config and have no panel users.
+		return nil, profile, nil
+	}
+
+	// The panel emits VLESS encryption "none" and classic Shadowsocks
+	// credentials. These server modes require a different subscription.
+	settings, _ := in["settings"].(map[string]any)
+	if err := canonicalKeys(settings, "method", "decryption"); err != nil {
+		return nil, profile, err
+	}
+	if protocol == "shadowsocks" {
+		if err := checkStaticShadowsocks(settings); err != nil {
+			return nil, profile, err
+		}
+		method, _ := settings["method"].(string)
+		if strings.HasPrefix(strings.ToLower(method), "2022-") {
+			return nil, profile, errors.New("the panel cannot provision Shadowsocks 2022 credentials")
+		}
+	}
+	if mode, exists := settings["decryption"]; exists && protocol == "vless" && mode != "none" {
+		return nil, profile, errors.New("the panel requires VLESS decryption none")
+	}
+
 	fields := map[string]any{
-		"tag": tag, "protocol": "vless", "port": port, "network": "tcp",
+		"tag": tag, "protocol": profile.Protocol, "port": in["port"], "network": "tcp",
 		"tls": "none", "sni": []string{}, "host": []string{}, "path": nil,
 		"header_type": nil, "flow": nil, "is_fallback": false,
 	}
-	if err := streamFields(in, fields); err != nil {
-		return nil, err
+	switch port := in["port"].(type) {
+	case json.Number:
+		n, err := port.Int64()
+		if err != nil || n < 1 || n > 65535 {
+			return nil, profile, errors.New("invalid numeric inbound port")
+		}
+	case string, nil: // Xray also accepts port ranges and Unix-domain listeners.
+	default:
+		return nil, profile, errors.New("invalid inbound port")
 	}
-	config, err := json.Marshal(fields)
+	if err := streamFields(in["streamSettings"], fields, &profile); err != nil {
+		return nil, profile, err
+	}
+	if profile.Protocol == "shadowsocks" {
+		fields["network"] = nil
+	}
+	raw, err := json.Marshal(fields)
 	if err != nil {
-		return nil, err
+		return nil, profile, err
 	}
-	data := string(config)
-	return &wire.Inbound{Tag: tag, Config: &data}, nil
+	data := string(raw)
+	return &wire.Inbound{Tag: tag, Config: &data}, profile, nil
 }
 
-func streamFields(in, fields map[string]any) error {
-	stream, err := object(in, "streamSettings", "network", "security", "tcpSettings", "rawSettings", "wsSettings", "tlsSettings")
-	if err != nil {
+// Classic Shadowsocks permits two users with the same email, then deletes the
+// first one on revoke. Reserve the panel's ID.username namespace so revoking a
+// panel user cannot remove a static credential while leaving the panel user live.
+func checkStaticShadowsocks(settings map[string]any) error {
+	if err := canonicalKeys(settings, "clients", "users", "email"); err != nil {
 		return err
 	}
-	network := "tcp"
-	if value, exists := stream["network"]; exists {
-		network, _ = value.(string)
+	users, _ := settings["clients"].([]any)
+	if users == nil {
+		users, _ = settings["users"].([]any)
 	}
-	if network != "tcp" && network != "raw" && network != "ws" {
-		return errors.New("expected TCP/raw or WebSocket transport")
+	if users == nil {
+		users = []any{settings} // Single-account Shadowsocks syntax.
 	}
-	security, specified := stream["security"]
-	switch {
-	case security == "tls":
-		if err := serverTLS(stream, network); err != nil {
+	for _, item := range users {
+		user, _ := item.(map[string]any)
+		if err := canonicalKeys(user, "email"); err != nil {
 			return err
 		}
-		fields["tls"] = "tls"
-	case !specified || security == "none":
-		if _, exists := stream["tlsSettings"]; exists {
-			return errors.New("tlsSettings requires stream security tls")
-		}
-	default:
-		return errors.New("expected stream security none or tls")
-	}
-	for _, key := range []string{"tcpSettings", "rawSettings", "wsSettings"} {
-		if _, exists := stream[key]; exists && key != network+"Settings" {
-			return fmt.Errorf("unexpected %s for network %s", key, network)
-		}
-	}
-	if network == "ws" {
-		ws, err := object(stream, "wsSettings", "path", "host")
-		if err != nil {
-			return err
-		}
-		// Python reports a string, but the panel chooses a random element
-		// of host. A nonempty string generates a single-character Host.
-		if value, exists := ws["host"]; exists && value != "" {
-			return errors.New("custom WebSocket host is unsupported")
-		}
-		if value, exists := ws["path"]; exists {
-			path, ok := value.(string)
-			if !ok || path != "" && (!strings.HasPrefix(path, "/") || (&url.URL{Path: path}).EscapedPath() != path) {
-				return errors.New("expected a plain WebSocket path")
+		email, _ := user["email"].(string)
+		prefix, _, numbered := strings.Cut(email, ".")
+		if numbered {
+			id, err := strconv.ParseUint(prefix, 10, 32)
+			if err == nil && strconv.FormatUint(id, 10) == prefix {
+				return errors.New("static Shadowsocks email uses the panel's reserved numeric ID prefix")
 			}
 		}
-		fields["network"], fields["host"], fields["path"] = "ws", ws["host"], ws["path"]
-		return nil
 	}
-	tcp, err := object(stream, network+"Settings", "header")
-	if err != nil {
-		return err
-	}
-	header, err := object(tcp, "header", "type")
-	if err != nil {
-		return err
-	}
-	if value, exists := header["type"]; exists && value != "none" {
-		return errors.New("only TCP header type none is supported")
-	}
-	fields["header_type"] = header["type"]
 	return nil
 }
 
-// Discovery checks the shape without reading or reporting key material.
-// Managed preflight checks the actual certificate and key before launch.
-func serverTLS(stream map[string]any, network string) error {
-	allowed := []string{"certificates", "serverName"}
-	if network == "ws" {
-		allowed = append(allowed, "alpn")
+// Only the following subscription fields can leave discovery. Source settings
+// such as static users, fallback routing and TLS key material stay in Xray.
+type transportSettings struct {
+	Path        *string        `json:"path"`
+	Headers     map[string]any `json:"headers"`
+	Host        any            `json:"host"`
+	ServiceName *string        `json:"serviceName"`
+	Seed        *string        `json:"seed"`
+	Security    *string        `json:"security"`
+	Key         *string        `json:"key"`
+	Header      struct {
+		Type    *string `json:"type"`
+		Request struct {
+			Path    stringList            `json:"path"`
+			Headers map[string]stringList `json:"headers"`
+		} `json:"request"`
+	} `json:"header"`
+}
+
+// Xray's HTTP camouflage accepts arrays or a comma-separated StringList.
+type stringList []string
+
+func (list *stringList) UnmarshalJSON(data []byte) error {
+	var values []string
+	if err := json.Unmarshal(data, &values); err != nil {
+		var value string
+		if err := json.Unmarshal(data, &value); err != nil {
+			return errors.New("invalid Xray string list")
+		}
+		values = strings.Split(value, ",")
 	}
-	settings, err := object(stream, "tlsSettings", allowed...)
-	if err != nil {
+	*list = values
+	return nil
+}
+
+var networks = map[string]string{
+	"tcp": "tcp", "raw": "tcp", "splithttp": "splithttp", "xhttp": "splithttp",
+	"grpc": "grpc", "kcp": "kcp", "mkcp": "kcp", "h2": "http", "h3": "http",
+	"http": "http", "ws": "ws", "websocket": "ws", "httpupgrade": "httpupgrade", "quic": "quic",
+}
+
+func streamFields(value any, fields map[string]any, profile *AccountProfile) error {
+	if value == nil {
+		return nil
+	}
+	stream, ok := value.(map[string]any)
+	if !ok {
+		return errors.New("streamSettings must be an object")
+	}
+	if err := canonicalKeys(stream, "security", "method", "network", "realitySettings"); err != nil {
 		return err
 	}
-	if network == "ws" {
-		// The default panel subscription offers h2 first. A WebSocket
-		// upgrade needs HTTP/1.1 on the negotiated connection.
-		alpn, _ := settings["alpn"].([]any)
-		if len(alpn) != 1 || alpn[0] != "http/1.1" {
-			return errors.New(`WebSocket TLS requires tlsSettings.alpn ["http/1.1"]`)
-		}
+	net := "tcp"
+	netValue := stream["method"]
+	if netValue == nil {
+		netValue = stream["network"]
 	}
-	if value, exists := settings["serverName"]; exists {
-		if _, ok := value.(string); !ok {
-			return errors.New("tlsSettings.serverName must be a string")
-		}
-	}
-	certs, ok := settings["certificates"].([]any)
-	if !ok || len(certs) == 0 {
-		return errors.New("server TLS requires certificates")
-	}
-	for _, value := range certs {
-		cert, ok := value.(map[string]any)
+	if netValue != nil {
+		net, ok = netValue.(string)
 		if !ok {
-			return errors.New("expected a TLS certificate object")
+			return errors.New("invalid Xray network")
 		}
-		if err := only(cert, "certificateFile", "keyFile", "certificate", "key"); err != nil {
+	}
+	net = strings.ToLower(net)
+	network, known := networks[net]
+	if !known {
+		return fmt.Errorf("unsupported Xray network %q", net)
+	}
+	fields["network"] = network
+	switch stream["security"] {
+	case nil, "", "none":
+	case "tls":
+		fields["tls"] = "tls"
+	case "reality":
+		if err := realityFields(stream["realitySettings"], fields, profile); err != nil {
 			return err
 		}
-		if len(cert) != 2 {
-			return errors.New("expected a TLS certificate and key pair")
+	default:
+		return errors.New("unsupported Xray stream security")
+	}
+
+	var settings transportSettings
+	// Xray chooses the settings block independently of the network spelling.
+	// Prefer the daemon's effective block; older Python profiles also used
+	// <literal network>Settings to describe an external subscription endpoint.
+	block := stream[net+"Settings"]
+	keys := []string{network + "Settings"}
+	switch network {
+	case "tcp":
+		keys = []string{"rawSettings", "tcpSettings"}
+	case "splithttp":
+		keys = []string{"xhttpSettings", "splithttpSettings"}
+	case "http":
+		// Match the legacy resolver for the retired h2/h3 transports.
+		keys = []string{net + "Settings"}
+	}
+	if err := canonicalKeys(stream, keys...); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if stream[key] != nil {
+			block = stream[key]
+			break
 		}
-		if path, exists := cert["certificateFile"]; exists {
-			certPath, _ := path.(string)
-			keyPath, _ := cert["keyFile"].(string)
-			if !filepath.IsAbs(certPath) || !filepath.IsAbs(keyPath) {
-				return errors.New("TLS certificateFile and keyFile must be absolute paths")
-			}
-			continue
+	}
+	raw, err := json.Marshal(block)
+	if err != nil || json.Unmarshal(raw, &settings) != nil {
+		return errors.New("invalid Xray transport subscription settings")
+	}
+	switch net {
+	case "tcp", "raw":
+		fields["header_type"] = settings.Header.Type
+		request := settings.Header.Request
+		if len(request.Path) > 0 {
+			fields["path"] = request.Path[0]
 		}
-		for _, key := range []string{"certificate", "key"} {
-			lines, ok := cert[key].([]any)
-			if !ok || len(lines) == 0 {
-				return errors.New("expected a TLS file pair or inline PEM pair")
-			}
-			for _, line := range lines {
-				if _, ok := line.(string); !ok {
-					return errors.New("inline PEM lines must be strings")
+		if hosts := request.Headers["Host"]; len(hosts) > 0 {
+			fields["host"] = hosts
+		}
+	case "ws", "websocket", "httpupgrade", "splithttp", "xhttp", "http":
+		fields["path"] = settings.Path
+		// The panel picks random.choice(host). A non-empty scalar produces
+		// one character; wrap it as one option when no panel override exists.
+		host := settings.Host
+		if network == "ws" && (host == nil || host == "") {
+			for key, header := range settings.Headers {
+				if strings.EqualFold(key, "Host") {
+					host = header
+					break
 				}
 			}
 		}
+		switch h := host.(type) {
+		case string:
+			if h != "" {
+				host = []string{h}
+			}
+		case []any:
+			for _, value := range h {
+				if _, ok := value.(string); !ok {
+					return errors.New("invalid transport host entry")
+				}
+			}
+		case nil:
+		default:
+			return errors.New("invalid transport host")
+		}
+		fields["host"] = host
+	case "grpc":
+		fields["path"] = settings.ServiceName
+	case "kcp", "mkcp":
+		fields["path"], fields["header_type"] = settings.Seed, settings.Header.Type
+	case "quic":
+		fields["host"], fields["path"], fields["header_type"] = settings.Security, settings.Key, settings.Header.Type
+		if settings.Security != nil && *settings.Security != "" {
+			fields["host"] = []string{*settings.Security}
+		}
 	}
 	return nil
 }
 
-func object(parent map[string]any, key string, fields ...string) (map[string]any, error) {
-	value, exists := parent[key]
-	if !exists {
-		return nil, nil
+func realityFields(value any, fields map[string]any, profile *AccountProfile) error {
+	var settings struct {
+		PrivateKey  string   `json:"privateKey"`
+		ServerNames []string `json:"serverNames"`
+		ShortIDs    []string `json:"shortIds"`
 	}
-	obj, ok := value.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%s must be an object", key)
+	raw, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(raw, &settings) != nil {
+		return errors.New("invalid REALITY settings")
 	}
-	if err := only(obj, fields...); err != nil {
-		return nil, fmt.Errorf("%s: %w", key, err)
+	secret, err := base64.RawURLEncoding.DecodeString(settings.PrivateKey)
+	if err != nil {
+		return errors.New("invalid REALITY privateKey")
 	}
-	return obj, nil
-}
-
-func only(obj map[string]any, fields ...string) error {
-	for field := range obj {
-		if !slices.Contains(fields, field) {
-			return fmt.Errorf("unsupported field %q", field)
+	key, err := ecdh.X25519().NewPrivateKey(secret)
+	if err != nil {
+		return errors.New("invalid REALITY privateKey")
+	}
+	fields["fp"], fields["tls"] = "chrome", "reality"
+	fields["pbk"] = base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+	if settings.ServerNames != nil {
+		fields["sni"] = settings.ServerNames
+	}
+	fields["sid"] = ""
+	if len(settings.ShortIDs) > 0 {
+		fields["sid"] = settings.ShortIDs[0]
+	}
+	if profile.Protocol == "vless" && fields["network"] == "tcp" {
+		flow, ok := os.LookupEnv("XRAY_VLESS_REALITY_FLOW")
+		if !ok {
+			flow = "xtls-rprx-vision"
 		}
+		fields["flow"], profile.Flow = flow, flow
 	}
 	return nil
 }

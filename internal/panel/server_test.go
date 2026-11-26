@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -214,5 +215,24 @@ func TestInvalidSnapshotLeavesBackendUntouched(t *testing.T) {
 	_, err = s.RepopulateUsers(context.Background(), &wire.UsersData{UsersData: []*wire.UserData{user(1, "one"), user(2, "z"), user(3, "x'\n")}})
 	if status.Code(err) != codes.InvalidArgument || status.Convert(err).Message() != `Unknown inbound tags: ["x'\n", 'z']` || len(b.adds) != 0 {
 		t.Fatalf("got %v after calls %v", err, b.adds)
+	}
+}
+
+// A panel user snapshot can grow past grpc-go's default 4 MiB receive limit.
+func TestLargePanelSnapshot(t *testing.T) {
+	b := &testBackend{}
+	s, err := New(b, inventory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	client := statsClient(t, s)
+	data := user(1, "one")
+	data.User.Key = strings.Repeat("x", 4<<20)
+	if _, err := client.RepopulateUsers(t.Context(), &wire.UsersData{UsersData: []*wire.UserData{data}}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.adds, []uint32{1}) {
+		t.Fatalf("large snapshot was not applied: %v", b.adds)
 	}
 }

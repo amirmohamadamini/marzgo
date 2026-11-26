@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
+	"marzgo/internal/discovery"
 	"marzgo/internal/panel"
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/xray"
@@ -71,8 +72,8 @@ func TestPanelMembership(t *testing.T) {
 			}))
 			defer origin.Close()
 			port := origin.Listener.Addr().(*net.TCPAddr).Port
-			api, inbound, config := startXray(t, bin, port)
-			client, err := xray.New(api, "xxh128", map[string]string{"vpn0": ""})
+			api, inbound, config := startXray(t, bin, port, "vless")
+			client, err := xray.New(api, "xxh128", map[string]discovery.AccountProfile{"vpn0": {Protocol: "vless"}})
 			if err != nil {
 				t.Fatal(err)
 			}

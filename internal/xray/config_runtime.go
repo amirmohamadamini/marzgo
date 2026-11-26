@@ -1,13 +1,13 @@
 package xray
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
+
+	"marzgo/internal/discovery"
 )
 
 // runtimeConfig adds the private management listener and traffic counters to
@@ -17,11 +17,9 @@ func runtimeConfig(source []byte, address string) (map[string]any, error) {
 	if err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
 		return nil, errors.New("Xray management requires a loopback IP and port")
 	}
-	var cfg map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(source))
-	decoder.UseNumber() // Preserve large integers in unrelated user settings.
-	if !json.Valid(source) || decoder.Decode(&cfg) != nil || cfg == nil {
-		return nil, errors.New("expected an Xray JSON object")
+	cfg, err := discovery.DecodeSource(source)
+	if err != nil {
+		return nil, err
 	}
 	// Xray binds JSON fields case-insensitively. Avoid applying overrides or
 	// validating inventory against a different field than the daemon uses.
@@ -51,7 +49,7 @@ func runtimeConfig(source []byte, address string) (map[string]any, error) {
 			return nil, errors.New("Xray api.services must contain strings")
 		}
 	}
-	for _, required := range []string{"HandlerService", "StatsService"} {
+	for _, required := range []string{"HandlerService", "StatsService", "LoggerService"} {
 		if !slices.Contains(services, any(required)) {
 			services = append(services, required)
 		}
@@ -72,6 +70,16 @@ func runtimeConfig(source []byte, address string) (map[string]any, error) {
 	}
 	level["statsUserUplink"] = true
 	level["statsUserDownlink"] = true
+	system, err := configObject(cfg["policy"].(map[string]any), "system")
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"statsInboundDownlink", "statsInboundUplink", "statsOutboundDownlink", "statsOutboundUplink"} {
+		if err := requireSpelling(system, key); err != nil {
+			return nil, err
+		}
+		system[key] = strings.HasPrefix(key, "statsOutbound")
+	}
 	return cfg, nil
 }
 

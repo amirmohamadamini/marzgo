@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"marzgo/internal/panel"
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/xray"
@@ -45,15 +43,14 @@ func TestPanelConfigEdit(t *testing.T) {
 				ports = append(ports, l)
 			}
 			api := ports[0].Addr().String()
-			backend := &wire.Backend{Name: "xray", Type: proto.String("xray")}
-			flows := map[string]string{}
+
 			var inbounds []json.RawMessage
 			for i, l := range ports[1:] {
 				tag := fmt.Sprintf("vpn%d", i)
 				config := fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":%q,"protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, l.Addr().(*net.TCPAddr).Port, tag)
-				backend.Inbounds = append(backend.Inbounds, &wire.Inbound{Tag: tag, Config: &config})
+
 				inbounds = append(inbounds, json.RawMessage(config))
-				flows[tag] = ""
+
 			}
 			raw, err := json.Marshal(inbounds)
 			if err != nil {
@@ -67,12 +64,12 @@ func TestPanelConfigEdit(t *testing.T) {
 			for _, l := range ports {
 				l.Close()
 			}
-			managed, err := xray.StartManaged(ctx, bin, path, api, "plain", flows)
+			managed, err := xray.StartManaged(ctx, bin, path, api, "plain", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer managed.Close()
-			srv, err := panel.New(managed, []*wire.Backend{backend})
+			srv, err := panel.New(managed, []*wire.Backend{managed.Inventory()})
 			if err != nil {
 				t.Fatal(err)
 			}

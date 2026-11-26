@@ -78,14 +78,14 @@ func (r *Reconciler) unlock() { <-r.gate }
 // ApplySnapshot replaces controller intent after validating the entire input.
 // Each user is attempted once, including omitted users with uncertain accounts.
 func (r *Reconciler) ApplySnapshot(ctx context.Context, users []snapshot.Target) error {
-	targets, err := snapshot.PlanCold(users, r.known)
-	if err != nil {
-		return err
-	}
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
+	targets, err := snapshot.PlanCold(users, r.known)
+	if err != nil {
+		return err
+	}
 
 	seen := make(map[uint32]bool, len(targets))
 	ids := make([]uint32, 0, len(targets))
@@ -109,14 +109,14 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []snapshot.Target)
 // Update changes a single user's desired credentials and inbound tags.
 // An empty tag list revokes every membership for that ID.
 func (r *Reconciler) Update(ctx context.Context, user snapshot.Target) error {
-	targets, err := snapshot.PlanCold([]snapshot.Target{user}, r.known)
-	if err != nil {
-		return err
-	}
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
+	targets, err := snapshot.PlanCold([]snapshot.Target{user}, r.known)
+	if err != nil {
+		return err
+	}
 	r.setTarget(targets[0])
 	return r.apply(ctx, []uint32{user.ID})
 }
@@ -136,7 +136,7 @@ func (r *Reconciler) setTarget(user snapshot.Target) {
 // Restart serializes process replacement with every user mutation and retry.
 // The request controls admission. Once admitted, replacement and rollback
 // run under the service lifetime even if the panel disconnects.
-func (r *Reconciler) Restart(request, lifetime context.Context, running func() bool, replace func(context.Context, func() error) error) error {
+func (r *Reconciler) Restart(request, lifetime context.Context, running func() bool, replace func(context.Context, func([]string) error) error) error {
 	if err := r.lock(request); err != nil {
 		return err
 	}
@@ -151,10 +151,48 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 			}
 		}
 	}
-	err := replace(lifetime, func() error { return r.replay(lifetime) })
+	// Retire tags only once replacement commits. Rollback replays the original
+	// intent even when a failed candidate removed every tag for a user.
+	previous := r.users
+	oldKnown := r.known
+	err := replace(lifetime, func(tags []string) error {
+		r.known = make(map[string]struct{}, len(tags))
+		for _, tag := range tags {
+			r.known[tag] = struct{}{}
+		}
+		r.users = make(map[uint32]*userState, len(previous))
+		clear(r.deferred)
+		var confirmed, unresolved []uint32
+		for id, state := range previous {
+			want := state.want
+			want.Tags = slices.DeleteFunc(slices.Clone(want.Tags), func(tag string) bool {
+				_, keep := r.known[tag]
+				return !keep
+			})
+			if len(want.Tags) == 0 {
+				continue
+			}
+			r.users[id] = &userState{want: want, dirty: true}
+			if state.dirty {
+				unresolved = append(unresolved, id)
+			} else {
+				confirmed = append(confirmed, id)
+			}
+		}
+		slices.Sort(confirmed)
+		if err := r.replay(lifetime, confirmed); err != nil {
+			return err
+		}
+		// When recovering a dead core, an already-rejected credential must
+		// not keep other users offline. Preserve its intent for correction.
+		slices.Sort(unresolved)
+		if err := r.apply(lifetime, unresolved); err != nil {
+			slog.Warn("Unresolved user after Xray recovery", "error", err)
+		}
+		return lifetime.Err()
+	})
 	if err != nil && !running() {
-		// Neither generation survived. Subsequent snapshots must not reuse
-		// any confirmations left by the last, possibly partial replay.
+		r.users, r.known = previous, oldKnown
 		r.forgetInstalled()
 	}
 	return err
@@ -174,9 +212,7 @@ func (r *Reconciler) forgetInstalled() {
 // The caller owns the reconciler gate throughout replay. Workers change
 // separate users and preserve each user's tag order. A failure cancels the
 // outstanding calls and joins all workers before the process can roll back.
-func (r *Reconciler) replay(ctx context.Context) error {
-	r.forgetInstalled()
-	ids := slices.Sorted(maps.Keys(r.users))
+func (r *Reconciler) replay(ctx context.Context, ids []uint32) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var workers sync.WaitGroup
@@ -323,10 +359,11 @@ func (r *Reconciler) remove(ctx context.Context, state *userState, i int) error 
 
 func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 	want := state.want
-	// Retire all obsolete identities before installing any new credential.
+	// Retire obsolete and uncertain memberships before adding. Shadowsocks
+	// accepts duplicate adds for an email, then removes only one at a time.
 	for i := 0; i < len(state.members); {
 		m := state.members[i]
-		if m.user.Username == want.Username && m.user.Key == want.Key && slices.Contains(want.Tags, m.tag) {
+		if !m.uncertain && m.user.Username == want.Username && m.user.Key == want.Key && slices.Contains(want.Tags, m.tag) {
 			i++
 			continue
 		}
@@ -336,35 +373,18 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 	}
 
 	for _, tag := range want.Tags {
-		i := slices.IndexFunc(state.members, func(m membership) bool { return m.tag == tag })
-		if i >= 0 && !state.members[i].uncertain {
+		if slices.ContainsFunc(state.members, func(m membership) bool { return m.tag == tag }) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		err := r.backend.Add(ctx, want, tag)
-		if i >= 0 && errors.Is(err, ErrExists) {
-			// A duplicate after a lost reply confirms the email only. Replace
-			// it before confirming the desired key.
-			if err := r.remove(ctx, state, i); err != nil {
-				return err
-			}
-			i = -1
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			err = r.backend.Add(ctx, want, tag)
-		}
 		if err != nil && !IsUncertain(err) {
 			return fmt.Errorf("add to %q: %w", tag, err)
 		}
 		m := membership{tag: tag, user: want, uncertain: err != nil}
-		if i < 0 {
-			state.members = append(state.members, m)
-		} else {
-			state.members[i] = m
-		}
+		state.members = append(state.members, m)
 		if err != nil {
 			return fmt.Errorf("add to %q: %w", tag, err)
 		}

@@ -23,7 +23,7 @@ func TestStandaloneNode(t *testing.T) {
 }
 
 func TestStandaloneTransports(t *testing.T) {
-	runStandalone(t, "transport_client.py", 4) // Three VLESS inbounds and a client proxy.
+	runStandalone(t, "transport_client.py", 9) // Eight managed inbounds and a client proxy.
 }
 
 func runStandalone(t *testing.T, scriptName string, extraPorts int) {
@@ -64,11 +64,15 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 			args := []string{script, root, transport, ports[0], node, origin.Listener.Addr().String()}
 			cmd := exec.CommandContext(ctx, python, append(args, ports[1:]...)...)
 			cmd.Dir = dir
+			algorithm := "plain"
+			if scriptName == "transport_client.py" && transport == "grpclib" {
+				algorithm = "xxh128"
+			}
 			cmd.Env = append(os.Environ(), "XRAY_EXECUTABLE_PATH="+xray, "XRAY_ASSETS_PATH="+dir,
 				"XRAY_ENABLED=true", "HYSTERIA_ENABLED=false", "SING_BOX_ENABLED=false", "XRAY_API_ADDRESS=",
 				"XRAY_CONFIG_PATH="+filepath.Join(dir, "xray.json"), "TASKS_RECORD_USER_USAGES_INTERVAL=30",
 				"SERVICE_ADDRESS=127.0.0.1", "SERVICE_PORT="+ports[0], "INSECURE="+strconv.FormatBool(transport == "grpcio"),
-				"AUTH_GENERATION_ALGORITHM=plain", "SSL_KEY_FILE=server-key.pem", "SSL_CERT_FILE=server.pem", "SSL_CLIENT_CERT_FILE=cert.pem")
+				"AUTH_GENERATION_ALGORITHM="+algorithm, "SSL_KEY_FILE=server-key.pem", "SSL_CERT_FILE=server.pem", "SSL_CLIENT_CERT_FILE=cert.pem")
 			// Include the node and its Xray child if the panel fixture times out.
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

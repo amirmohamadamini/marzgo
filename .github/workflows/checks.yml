@@ -12,7 +12,6 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install .
       - run: python -m unittest discover -s tests -v
-      - run: docker compose build
   go-test:
     runs-on: ubuntu-latest
     steps:
@@ -22,54 +21,59 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
-      - name: Build Go canary image and check authenticated startup
+  compose-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        runtime: [go, python]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - name: Build and authenticate the node
         env:
           SERVICE_ADDRESS: 127.0.0.1
           SERVICE_PORT: "25980"
+          RUNTIME: ${{ matrix.runtime }}
         run: |
           export MARZGO_DATA_DIR="$RUNNER_TEMP/marzgo-node"
           mkdir -m 700 "$MARZGO_DATA_DIR"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=IP:127.0.0.1' \
             -keyout "$MARZGO_DATA_DIR/server.key" -out "$MARZGO_DATA_DIR/server.cert"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=panel \
             -keyout "$RUNNER_TEMP/panel.key" -out "$MARZGO_DATA_DIR/client.pem"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
             -addext 'subjectAltName=DNS:localhost' \
             -keyout "$MARZGO_DATA_DIR/proxy.key" -out "$MARZGO_DATA_DIR/proxy.pem"
-          cat > "$MARZGO_DATA_DIR/xray_config.json" <<'JSON'
-          {
-            "inbounds": [{
-              "tag": "vpn", "listen": "127.0.0.1", "port": 25981, "protocol": "vless",
-              "settings": {"clients": [], "decryption": "none"},
-              "streamSettings": {
-                "network": "ws", "wsSettings": {"path": "/vpn"}, "security": "tls",
-                "tlsSettings": {
-                  "alpn": ["http/1.1"],
-                  "certificates": [{
-                    "certificateFile": "/var/lib/marznode/proxy.pem",
-                    "keyFile": "/var/lib/marznode/proxy.key"
-                  }]
-                }
-              }
-            }],
-            "outbounds": [{"protocol": "freedom"}]
-          }
-          JSON
-          compose=(docker compose -p marzgo-ci -f compose.go.yml)
+          jq '(.outbounds[] | select(.tag == "direct")).settings.finalRules = [{action:"allow",port:"25983"}]
+            | .routing.rules = [{type:"field",inboundTag:["ws"],ip:["127.0.0.1"],outboundTag:"direct"}] + .routing.rules | .inbounds += [{
+              tag:"ws", listen:"127.0.0.1", port:25981, protocol:"vless",
+              settings:{clients:[], decryption:"none"},
+              streamSettings:{network:"ws", wsSettings:{path:"/vpn"}, security:"tls",
+                tlsSettings:{alpn:["http/1.1"], certificates:[{
+                  certificateFile:"/var/lib/marznode/proxy.pem",
+                  keyFile:"/var/lib/marznode/proxy.key"}]}}
+            }]' xray_config.json > "$MARZGO_DATA_DIR/xray_config.json"
+          compose=(docker compose -p marzgo-ci)
+          if [[ "$RUNTIME" == python ]]; then compose+=(-f compose.python.yml); fi
           trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
           "${compose[@]}" build
-          "${compose[@]}" run --rm --no-deps marzgo -check
+          if [[ "$RUNTIME" == go ]]; then
+            "${compose[@]}" run --rm --no-deps marznode -check
+          fi
           "${compose[@]}" up --no-build -d
-          for attempt in {1..45}; do
-            if timeout 2 openssl s_client -connect 127.0.0.1:25980 -alpn h2 -brief -verify_return_error \
-              -CAfile "$MARZGO_DATA_DIR/server.cert" -cert "$MARZGO_DATA_DIR/client.pem" \
-              -key "$RUNNER_TEMP/panel.key" </dev/null 2>/dev/null; then
-              handshake=$(timeout 3 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
-                -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
-                -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)
-              grep -Fx 'ALPN protocol: http/1.1' <<< "$handshake"
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
+          executable=$("${compose[@]}" exec -T marznode readlink /proc/1/exe)
+          if [[ "$RUNTIME" == go ]]; then
+            test "$executable" = /usr/local/bin/marzgo
+          else
+            [[ "$executable" == /usr/local/bin/python3* ]]
+          fi
+          python integration/compose_smoke.py "${compose[@]}" exec -T marznode \
+            /usr/local/bin/xray run -c /var/lib/marznode/probe.json
+          handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
+            -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
+            -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)
+          grep -Fx 'ALPN protocol: http/1.1' <<< "$handshake"

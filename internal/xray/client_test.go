@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"marzgo/internal/discovery"
 	"marzgo/internal/reconcile"
 )
 
@@ -53,5 +54,33 @@ func TestClassify(t *testing.T) {
 		if !errors.Is(err, rpcErr) || (tc.want != nil && !errors.Is(err, tc.want)) || (tc.want == nil && err != rpcErr) {
 			t.Errorf("classify(%v, %q) = %v; want %v", tc.code, tc.msg, err, tc.want)
 		}
+	}
+}
+
+func TestPythonAccountMessages(t *testing.T) {
+	// These protobuf payloads were emitted by the Python node's four account
+	// classes. Keep the UUID and password vectors legible in their wire form.
+	const plainID = "urn:uuid:{AD2A2F84-AEAC-24E6-495B-7D56ACB64E72}"
+	const id = "\x0a\x24ad2a2f84-aeac-24e6-495b-7d56acb64e72"
+	const hashID = "\x0a\x244df472c8-0cfb-5932-9497-be1a6ec58fe3"
+	const hashPassword = "\x0a\x204df472c80cfb59329497be1a6ec58fe3"
+	const vision = "\x12\x10xtls-rprx-vision"
+	const chacha = "\x10\x07"
+	for _, tc := range []struct{ protocol, algorithm, key, flow, payload string }{
+		{"vless", "plain", plainID, "xtls-rprx-vision", id + vision},
+		{"vmess", "plain", plainID, "", id},
+		{"trojan", "plain", "سلام", "", "\x0a\x08سلام"},
+		{"shadowsocks", "plain", "سلام", "", "\x0a\x08سلام" + chacha},
+		{"vless", "xxh128", "سلام", "xtls-rprx-vision", hashID + vision},
+		{"vmess", "xxh128", "سلام", "", hashID},
+		{"trojan", "xxh128", "سلام", "", hashPassword},
+		{"shadowsocks", "xxh128", "سلام", "", hashPassword + chacha},
+	} {
+		t.Run(tc.protocol+"/"+tc.algorithm, func(t *testing.T) {
+			got, err := accountFor(discovery.AccountProfile{Protocol: tc.protocol, Flow: tc.flow}, tc.key, tc.algorithm)
+			if err != nil || got.GetType() != "xray.proxy."+tc.protocol+".Account" || string(got.GetValue()) != tc.payload {
+				t.Fatalf("account = %v, %v; want Python account payload %x", got, err, tc.payload)
+			}
+		})
 	}
 }

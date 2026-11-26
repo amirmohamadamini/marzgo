@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
+import base64
 import subprocess
 import sys
 import time
@@ -14,7 +16,7 @@ from uuid import uuid4
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from panel_client import (
@@ -23,7 +25,8 @@ from panel_client import (
 )
 from app.utils.share import generate_subscription
 
-node_binary, origin, tcp_port, ws_port, wss_port, proxy_port = sys.argv[4:]
+(node_binary, origin, tcp_port, ws_port, wss_port, vmess_port, trojan_port,
+ ss_port, reality_port, shipped_port, proxy_port) = sys.argv[4:]
 server_name = "vpn.example.test"
 
 
@@ -54,16 +57,18 @@ def generate_certificates():
         pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
 
-def inbound(tag, port, network, tls):
+def inbound(tag, port, network, tls, protocol="vless"):
     stream = {"network": network, "security": "tls" if tls else "none"}
     if network == "ws":
-        stream["wsSettings"] = {"path": f"/transport/{tag}"}
+        stream["wsSettings"] = {"path": f"/transport/{tag}", "host": "ws.edge.test"}
+    if network == "grpc":
+        stream["grpcSettings"] = {"serviceName": "fixture.rpc"}
     if tls:
         certificate = Path("leaf.pem")
         key = Path("leaf-key.pem")
         if network == "ws":
-            # The unchanged subscription offers h2 first. WebSocket needs HTTP/1.1.
-            stream["tlsSettings"] = {"alpn": ["http/1.1"], "certificates": [{
+            # Omitted ALPN must select HTTP/1.1 for the panel's WebSocket client.
+            stream["tlsSettings"] = {"certificates": [{
                 "certificate": certificate.read_text().splitlines(),
                 "key": key.read_text().splitlines(),
             }]}
@@ -72,8 +77,8 @@ def inbound(tag, port, network, tls):
                 "certificateFile": str(certificate.resolve()), "keyFile": str(key.resolve()),
             }]}
     return {
-        "tag": tag, "listen": "127.0.0.1", "port": int(port), "protocol": "vless",
-        "settings": {"decryption": "none", "clients": []}, "streamSettings": stream,
+        "tag": tag, "listen": "127.0.0.1", "port": int(port), "protocol": protocol,
+        "settings": {"clients": [], **({"decryption": "none"} if protocol == "vless" else {})}, "streamSettings": stream,
     }
 
 
@@ -127,9 +132,12 @@ def request(outbound):
 
 
 def check_subscription(outbound):
-    assert outbound["protocol"] == "vless"
-    stream = outbound["streamSettings"]
-    if stream["security"] == "tls":
+    stream = outbound.get("streamSettings") or {}
+    if stream.get("network") == "ws":
+        assert stream["wsSettings"]["host"] == "ws.edge.test", stream
+    if stream.get("network") == "grpc":
+        assert stream["grpcSettings"]["serviceName"] == "fixture.rpc", stream
+    if stream.get("security") == "tls":
         tls = stream["tlsSettings"]
         assert tls["allowInsecure"] is False and tls["serverName"] == server_name
         assert tls["alpn"] == ["h2", "http/1.1"], tls
@@ -143,17 +151,35 @@ def check_subscription(outbound):
     ok, log = request(outbound)
     assert ok, log
     wrong_user = deepcopy(outbound)
-    wrong_user["settings"]["vnext"][0]["users"][0]["id"] = str(uuid4())
+    if outbound["protocol"] in {"vless", "vmess"}:
+        wrong_user["settings"]["vnext"][0]["users"][0]["id"] = str(uuid4())
+    else:
+        wrong_user["settings"]["servers"][0]["password"] = uuid4().hex
     ok, log = request(wrong_user)
     assert not ok, log
 
 
-async def exercise():
-    generate_certificates()
+async def exercise(target_port):
+    def b64(key):
+        return base64.urlsafe_b64encode(key).rstrip(b"=").decode()
+
+    key = x25519.X25519PrivateKey.generate()
+    reality = inbound("reality", reality_port, "tcp", False)
+    reality["streamSettings"].update(security="reality", realitySettings={
+        "target": f"127.0.0.1:{target_port}", "serverNames": [server_name],
+        "privateKey": b64(key.private_bytes_raw()), "shortIds": ["0123456789abcdef"],
+    })
+    shipped_path = Path(__file__).resolve().parents[1] / "xray_config.json"
+    shipped = json.loads(shipped_path.read_text())["inbounds"][0]
+    shipped.update(listen="127.0.0.1", port=int(shipped_port))
     inbounds = [
         inbound("tcp-tls", tcp_port, "tcp", True),
         inbound("ws", ws_port, "ws", False),
         inbound("ws-tls", wss_port, "ws", True),
+        inbound("vmess", vmess_port, "grpc", False, "vmess"),
+        inbound("trojan", trojan_port, "tcp", True, "trojan"),
+        inbound("shadowsocks", ss_port, "tcp", False, "shadowsocks"),
+        reality, shipped,
     ]
     Path("xray.json").write_text(json.dumps({
         "inbounds": inbounds,
@@ -167,7 +193,7 @@ async def exercise():
         user = User(username="transportuser", key=uuid4().hex, services=[service])
         hosts = {}
         for item in inbounds:
-            row = Inbound(node=node, tag=item["tag"], protocol="vless", config="{}")
+            row = Inbound(node=node, tag=item["tag"], protocol=item["protocol"], config="{}")
             service.inbounds.append(row)
             hosts[row.tag] = InboundHost(
                 inbound=row, remark=row.tag, address="127.0.0.1", sni=server_name,
@@ -196,12 +222,20 @@ async def exercise():
                     stream = item["streamSettings"]
                     is_ws = stream["network"] == "ws"
                     expected = {
-                        "tag": tag, "port": item["port"], "protocol": "vless",
-                        "network": stream["network"], "tls": stream["security"],
-                        "sni": [], "host": None if is_ws else [], "flow": None,
+                        "tag": tag, "port": item["port"], "protocol": item["protocol"],
+                        "network": None if tag == "shadowsocks" else stream["network"],
+                        "tls": stream["security"],
+                        "sni": [], "host": ["ws.edge.test"] if is_ws else [], "flow": None,
                         "path": f"/transport/{tag}" if is_ws else None,
                         "header_type": None, "is_fallback": False,
                     }
+                    if stream["network"] == "grpc":
+                        expected["path"] = "fixture.rpc"
+                    if tag == shipped["tag"]:
+                        expected["header_type"] = "http"
+                    if tag == "reality":
+                        expected.update(flow="xtls-rprx-vision", fp="chrome", sni=[server_name],
+                                        pbk=b64(key.public_key().public_bytes_raw()), sid="0123456789abcdef")
                     assert json.loads(row.config) == expected, row.config
                 configs = json.loads(generate_subscription(db.get(User, user_id), "xray"))
             assert sorted(c["remarks"] for c in configs) == sorted(identities)
@@ -212,4 +246,16 @@ async def exercise():
         await disconnect_node(client)
 
 
-asyncio.run(exercise())
+async def main():
+    # REALITY forwards its initial handshake to a TLS 1.3 destination. Keep
+    # this dependency inside the fixture, on a kernel-assigned loopback port.
+    generate_certificates()
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls.set_alpn_protocols(["h2", "http/1.1"])
+    tls.load_cert_chain("leaf.pem", "leaf-key.pem")
+    async with await asyncio.start_server(lambda _, w: w.close(), "127.0.0.1", 0, ssl=tls) as target:
+        await exercise(target.sockets[0].getsockname()[1])
+
+
+asyncio.run(main())

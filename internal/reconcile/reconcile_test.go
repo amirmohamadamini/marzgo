@@ -150,7 +150,7 @@ func TestLostAddReplyRetainsPartialProgressAndRetriesHealthyUsersIndependently(t
 	b.after = nil
 	requireOK(t, r.Retry(ctx))
 	requireOK(t, r.Retry(ctx))
-	requireCalls(t, b, "add 5.anna two", "remove 5.anna two", "add 5.anna two")
+	requireCalls(t, b, "remove 5.anna two", "add 5.anna two")
 }
 
 func TestUncertainFirstAddRevokedOrReplaced(t *testing.T) {
@@ -206,7 +206,7 @@ func TestLostRemoveReplyThenReenable(t *testing.T) {
 	b.calls = nil
 	b.after = nil
 	requireOK(t, r.ApplySnapshot(ctx, []snapshot.Target{u}))
-	requireCalls(t, b, "add 5.anna one")
+	requireCalls(t, b, "remove 5.anna one", "add 5.anna one")
 	if len(b.accounts) != 2 {
 		t.Fatal(b.accounts)
 	}
@@ -241,9 +241,9 @@ func TestWrongAccountReplyDuringRepair(t *testing.T) {
 	wrongAccount := errors.New("backend error for another email")
 	b.before = func(verb, tag string) error { return wrongAccount }
 	if !errors.Is(r.Retry(ctx), wrongAccount) {
-		t.Fatal("wrong duplicate reply accepted")
+		t.Fatal("cleanup error for another account was accepted")
 	}
-	requireCalls(t, b, "add 5.anna one", "add 5.anna one")
+	requireCalls(t, b, "add 5.anna one", "remove 5.anna one")
 	if !errors.Is(r.ApplySnapshot(ctx, nil), wrongAccount) {
 		t.Fatal("wrong missing reply accepted")
 	}
@@ -294,10 +294,10 @@ func TestCanceledInFlightMutationRetainsUnattemptedSnapshotIntent(t *testing.T) 
 	requireCalls(t, b, "add 5.anna one")
 	b.after = nil
 	requireOK(t, r.Retry(context.Background()))
-	requireCalls(t, b, "add 1.other three", "add 5.anna one", "remove 5.anna one", "add 5.anna one", "add 5.anna two")
+	requireCalls(t, b, "add 1.other three", "remove 5.anna one", "add 5.anna one", "add 5.anna two")
 }
 
-func TestPermanentRejectionAfterDuplicateRepairForgetsRemovedAccount(t *testing.T) {
+func TestPermanentRejectionAfterUncertainCleanupForgetsRemovedAccount(t *testing.T) {
 	ctx := context.Background()
 	r, b, u := fixture()
 	u.Tags = []string{"one"}
@@ -316,7 +316,7 @@ func TestPermanentRejectionAfterDuplicateRepairForgetsRemovedAccount(t *testing.
 	if !errors.Is(r.Retry(ctx), rejected) {
 		t.Fatal("rejected replacement was confirmed")
 	}
-	requireCalls(t, b, "add 5.anna one", "add 5.anna one", "remove 5.anna one", "add 5.anna one")
+	requireCalls(t, b, "add 5.anna one", "remove 5.anna one", "add 5.anna one")
 	requireOK(t, r.ApplySnapshot(ctx, nil))
 	requireCalls(t, b)
 }

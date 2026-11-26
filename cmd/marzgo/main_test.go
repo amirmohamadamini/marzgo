@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/tls"
 	"net"
 	"os"
 	"path/filepath"
@@ -64,5 +66,38 @@ esac
 	}
 	if saved, err := os.ReadFile(path); err != nil || string(saved) != source {
 		t.Fatalf("preflight changed the source: %v", err)
+	}
+}
+
+func TestServerKeyGeneration(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "server.cert"), filepath.Join(dir, "server.key")
+	if _, err := generateKeyPair(certPath, keyPath, false); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(keyPath); err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("private key mode: %v %v", info, err)
+	}
+	if err := os.Remove(certPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := generateKeyPair(certPath, keyPath, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(certPath); !os.IsNotExist(err) {
+		t.Fatalf("preflight wrote server credentials: %v", err)
+	}
+	if _, err := generateKeyPair(certPath, keyPath, false); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(original, restored) {
+		t.Fatal("lost existing server private key")
+	}
+	if _, err := tls.LoadX509KeyPair(certPath, keyPath); err != nil {
+		t.Fatal(err)
 	}
 }

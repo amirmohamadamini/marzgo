@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"marzgo/internal/discovery"
 	"marzgo/internal/reconcile"
 	"marzgo/internal/snapshot"
 	"marzgo/internal/xray"
@@ -65,8 +66,8 @@ func TestLiveXray(t *testing.T) {
 	}))
 	defer origin.Close()
 	target := origin.Listener.Addr().(*net.TCPAddr)
-	api, inbound, _ := startXray(t, bin, target.Port)
-	client, err := xray.New(api, "xxh128", map[string]string{"vpn0": ""})
+	api, inbound, _ := startXray(t, bin, target.Port, "vless")
+	client, err := xray.New(api, "xxh128", map[string]discovery.AccountProfile{"vpn0": {Protocol: "vless"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,10 +139,42 @@ func TestLiveXray(t *testing.T) {
 	measure("lost-add-reply", 1, 1, reconcile.ErrUncertain, func() error { return r.Update(ctx, users[n-1]) })
 	probe(rotated, false)
 	probe(limitedCredential, true)
-	measure("retry", 2, 1, nil, func() error { return r.Retry(ctx) })
+	measure("retry", 1, 1, nil, func() error { return r.Retry(ctx) })
 	measure("recovered-replay", 0, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
 	checkCount(n)
 	probe(limitedCredential, true)
+}
+
+// Shadowsocks accepts duplicate AddUser calls for the same account and only
+// removes one copy per RemoveUser. A retry must still allow full revocation.
+func TestShadowsocksLostAddReply(t *testing.T) {
+	bin := os.Getenv("XRAY_BIN")
+	if bin == "" {
+		t.Skip("set XRAY_BIN for real Shadowsocks membership")
+	}
+	api, _, _ := startXray(t, bin, 80, "shadowsocks")
+	client, err := xray.New(api, "plain", map[string]discovery.AccountProfile{"vpn0": {Protocol: "shadowsocks"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	r := reconcile.New(&measuredBackend{Client: client, dropNextAdd: true}, map[string]struct{}{"vpn0": {}})
+	user := snapshot.Target{ID: 17, Username: "test", Key: "standalone-password", Tags: []string{"vpn0"}}
+	if err := r.Update(t.Context(), user); !errors.Is(err, reconcile.ErrUncertain) {
+		t.Fatalf("expected lost reply, got %v", err)
+	}
+	if err := r.Retry(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n := xrayUserCount(t, t.Context(), bin, api); n != 1 {
+		t.Fatalf("after retry Xray holds %d accounts, want one", n)
+	}
+	if err := r.ApplySnapshot(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := xrayUserCount(t, t.Context(), bin, api); n != 0 {
+		t.Fatalf("after revocation Xray still holds %d accounts", n)
+	}
 }
 
 func xrayUserCount(t *testing.T, ctx context.Context, bin, api string) int {
@@ -160,7 +193,7 @@ func xrayUserCount(t *testing.T, ctx context.Context, bin, api string) int {
 	return result.Count
 }
 
-func startXray(t *testing.T, bin string, targetPort int) (api, inbound, inboundConfig string) {
+func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, inbound, inboundConfig string) {
 	t.Helper()
 	// Reserve distinct ports until both are selected.
 	listeners := make([]net.Listener, 0, 2)
@@ -172,7 +205,11 @@ func startXray(t *testing.T, bin string, targetPort int) (api, inbound, inboundC
 		listeners = append(listeners, l)
 	}
 	api, inbound = listeners[0].Addr().String(), listeners[1].Addr().String()
-	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, listeners[1].Addr().(*net.TCPAddr).Port)
+	settings := `{"clients":[]}`
+	if protocol == "vless" {
+		settings = `{"clients":[],"decryption":"none"}`
+	}
+	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":%q,"settings":%s}`, listeners[1].Addr().(*net.TCPAddr).Port, protocol, settings)
 	config := fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
 		"api":{"tag":"api","listen":%q,"services":["HandlerService","StatsService"]},

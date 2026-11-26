@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,8 @@ func TestTLSPreflight(t *testing.T) {
 		pair map[string]any
 		ok   bool
 	}{
+		{"valid verification authority", map[string]any{"certificate": []string{string(cert)}, "usage": "verify"}, true},
+		{"invalid verification authority", map[string]any{"certificate": []string{"invalid"}, "usage": "verify"}, false},
 		{"valid inline", map[string]any{"certificate": []string{string(cert)}, "key": strings.Split(string(key), "\n")}, true},
 		{"mismatched inline", map[string]any{"certificate": []string{string(cert)}, "key": []string{string(other)}}, false},
 		{"malformed inline", map[string]any{"certificate": []string{string(cert)}, "key": []string{"secret sentinel"}}, false},
@@ -64,7 +67,7 @@ func TestTLSPreflight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = snapshotTLS(cfg)
+			err = snapshotTLS(cfg, nil)
 			if (err == nil) != tc.ok || err != nil && (strings.Contains(err.Error(), "secret sentinel") || strings.Contains(err.Error(), "PRIVATE KEY")) {
 				t.Fatal("incorrect TLS preflight result or sensitive diagnostic")
 			}
@@ -78,6 +81,7 @@ func TestManagedTLSRotation(t *testing.T) {
 		t.Skip("set XRAY_BIN for certificate rotation tests")
 	}
 	dir := t.TempDir()
+	t.Chdir(dir)
 	certPath, keyPath := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
 	firstCert, firstKey := serverPair(t, 1)
 	nextCert, nextKey := serverPair(t, 2)
@@ -99,13 +103,13 @@ func TestManagedTLSRotation(t *testing.T) {
 		defer l.Close()
 	}
 	api, address := listeners[0].Addr().String(), listeners[1].Addr().String()
-	source := fmt.Sprintf(`{"inbounds":[{"tag":"vpn","protocol":"vless","listen":"127.0.0.1","port":%d,"settings":{"decryption":"none"},"streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}}]}`, listeners[1].Addr().(*net.TCPAddr).Port, certPath, keyPath)
+	source := fmt.Sprintf(`{"inbounds":[{"tag":"vpn","protocol":"vless","listen":"127.0.0.1","port":%d,"settings":{"decryption":"none"},"streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}}]}`, listeners[1].Addr().(*net.TCPAddr).Port, filepath.Base(certPath), filepath.Base(keyPath))
 	path := filepath.Join(dir, "core.json")
 	write(path, []byte(source))
 	for _, l := range listeners {
 		l.Close()
 	}
-	m, err := StartManaged(t.Context(), bin, path, api, "plain", map[string]string{"vpn": ""})
+	m, err := StartManaged(t.Context(), bin, path, api, "plain", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +132,7 @@ func TestManagedTLSRotation(t *testing.T) {
 	check(firstCert)
 	write(certPath, nextCert)
 	oldProcess := m.process
-	if err := m.Restart(t.Context(), "", func() error { t.Fatal("replayed with a mismatched pair"); return nil }); err == nil || oldProcess != m.process {
+	if err := m.Restart(t.Context(), "", func([]string) error { t.Fatal("replayed with a mismatched pair"); return nil }); err == nil || oldProcess != m.process {
 		t.Fatal("mismatched rotation replaced the active generation")
 	}
 	check(firstCert)
@@ -137,7 +141,7 @@ func TestManagedTLSRotation(t *testing.T) {
 	// restore the old one even though its files have already been replaced.
 	failReplay := errors.New("injected replay failure")
 	firstReplay := true
-	err = m.Restart(t.Context(), "", func() error {
+	err = m.Restart(t.Context(), "", func([]string) error {
 		if firstReplay {
 			firstReplay = false
 			check(nextCert)
@@ -149,11 +153,30 @@ func TestManagedTLSRotation(t *testing.T) {
 		t.Fatalf("replay failure: %v", err)
 	}
 	check(firstCert)
-	if err := m.Restart(t.Context(), "", func() error { return nil }); err != nil {
+	if err := m.Restart(t.Context(), "", func([]string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	check(nextCert)
 	if m.Config() != source {
 		t.Fatal("rotation replaced source file paths with runtime key material")
+	}
+}
+
+func TestWebSocketTLSALPN(t *testing.T) {
+	for _, tc := range []struct {
+		alpn any
+		ok   bool
+	}{
+		{nil, true}, {[]any{}, true}, {[]any{"http/1.1", "h2"}, true}, {"http/1.1", true},
+		{[]any{"h2", "http/1.1"}, false}, {[]any{"h3"}, false}, {[]any{false}, false},
+	} {
+		cfg := map[string]any{"alpn": tc.alpn}
+		err := websocketTLS(map[string]any{"network": "tcp", "method": "websocket"}, cfg)
+		if (err == nil) != tc.ok {
+			t.Errorf("alpn %v: %v", tc.alpn, err)
+		}
+		if tc.alpn == nil && !slices.Equal(cfg["alpn"].([]string), []string{"http/1.1"}) {
+			t.Fatal(cfg)
+		}
 	}
 }

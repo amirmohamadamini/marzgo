@@ -2,16 +2,18 @@ package xray
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"marzgo/internal/discovery"
 )
 
 // Freeze valid PEM pairs for this Xray generation. File rotation between
 // preflight and launch cannot change the tested bytes or break rollback.
-func snapshotTLS(fields map[string]any) error {
+func snapshotTLS(fields map[string]any, profiles map[string]discovery.AccountProfile) error {
 	inbounds, _ := fields["inbounds"].([]any)
 	for i, value := range inbounds {
 		in, _ := value.(map[string]any)
@@ -24,11 +26,26 @@ func snapshotTLS(fields map[string]any) error {
 		if len(certs) == 0 {
 			return fmt.Errorf("Xray inbounds[%d]: server TLS requires certificates", i)
 		}
+		tag, _ := in["tag"].(string)
+		if _, managed := profiles[tag]; managed {
+			if err := websocketTLS(stream, settings); err != nil {
+				return fmt.Errorf("Xray inbounds[%d]: %w", i, err)
+			}
+		}
 		for j, value := range certs {
 			cert, _ := value.(map[string]any)
 			certPEM, err := readPEM(cert, "certificate")
 			if err != nil {
 				return fmt.Errorf("Xray inbounds[%d] certificate[%d]: %w", i, j, err)
+			}
+			delete(cert, "certificateFile")
+			cert["certificate"] = strings.Split(string(certPEM), "\n")
+			usage, _ := cert["usage"].(string)
+			if strings.EqualFold(usage, "verify") && cert["key"] == nil && cert["keyFile"] == nil {
+				if !x509.NewCertPool().AppendCertsFromPEM(certPEM) {
+					return fmt.Errorf("Xray inbounds[%d] certificate[%d]: invalid verification certificate", i, j)
+				}
+				continue
 			}
 			keyPEM, err := readPEM(cert, "key")
 			if err != nil {
@@ -37,20 +54,61 @@ func snapshotTLS(fields map[string]any) error {
 			if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 				return fmt.Errorf("Xray inbounds[%d] certificate[%d]: invalid TLS certificate and key pair", i, j)
 			}
-			delete(cert, "certificateFile")
 			delete(cert, "keyFile")
-			cert["certificate"] = strings.Split(string(certPEM), "\n")
 			cert["key"] = strings.Split(string(keyPEM), "\n")
 		}
 	}
 	return nil
 }
 
+// The unchanged panel offers h2 first. A WebSocket upgrade requires HTTP/1.1.
+func websocketTLS(stream, settings map[string]any) error {
+	network, _ := stream["method"].(string)
+	if network == "" {
+		network, _ = stream["network"].(string)
+	}
+	if !strings.EqualFold(network, "ws") && !strings.EqualFold(network, "websocket") {
+		return nil
+	}
+	if err := requireSpelling(settings, "alpn"); err != nil {
+		return err
+	}
+	var protocols []string
+	switch value := settings["alpn"].(type) {
+	case nil:
+	case string:
+		protocols = strings.Split(value, ",")
+	case []any:
+		for _, token := range value {
+			name, ok := token.(string)
+			if !ok {
+				return errors.New("invalid WebSocket TLS ALPN")
+			}
+			protocols = append(protocols, name)
+		}
+	default:
+		return errors.New("invalid WebSocket TLS ALPN")
+	}
+	if len(protocols) == 0 {
+		settings["alpn"] = []string{"http/1.1"}
+		return nil
+	}
+	for _, protocol := range protocols {
+		switch protocol {
+		case "http/1.1":
+			return nil
+		case "h2":
+			return errors.New("WebSocket TLS requires http/1.1 before h2 in alpn")
+		}
+	}
+	return errors.New("WebSocket TLS requires http/1.1 in alpn")
+}
+
 func readPEM(cert map[string]any, field string) ([]byte, error) {
 	if path, exists := cert[field+"File"]; exists {
 		name, _ := path.(string)
-		if !filepath.IsAbs(name) {
-			return nil, fmt.Errorf("TLS %sFile must be an absolute path", field)
+		if name == "" {
+			return nil, fmt.Errorf("TLS %sFile must be a path", field)
 		}
 		data, err := os.ReadFile(name)
 		if err != nil {

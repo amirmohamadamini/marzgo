@@ -18,7 +18,11 @@ source = root / "marznode/backends/xray/api/proto"
 subset = {
     "common/serial/typed_message": ("TypedMessage",),
     "common/protocol/user": ("User",),
+    "common/protocol/headers": ("SecurityConfig",),
     "proxy/vless/account": ("Account",),
+    "proxy/vmess/account": ("Account",),
+    "proxy/trojan/config": ("Account",),
+    "proxy/shadowsocks/config": ("Account",),
     "app/proxyman/command/command": (
         "AddUserOperation", "RemoveUserOperation", "AlterInboundRequest", "AlterInboundResponse"
     ),
@@ -35,8 +39,13 @@ for path, names in subset.items():
     file = descriptors.file.add(name=original.name, package=original.package,
                                 syntax=original.syntax)
     file.options.go_package = "marzgo/internal/xray/wire"
+    # Each proxy declares a protobuf message named Account. Keep the inherited
+    # names on the wire and use separate Go packages for the additional types.
+    if original.package in {"xray.proxy.vmess", "xray.proxy.trojan", "xray.proxy.shadowsocks"}:
+        file.options.go_package += "/" + original.package.rsplit(".", 1)[-1]
     file.message_type.extend(m for m in original.message_type if m.name in names)
     assert {m.name for m in file.message_type} == set(names)
+    file.enum_type.extend(original.enum_type)
     file.dependency.extend(d for d in original.dependency if d.removesuffix(".proto") in subset)
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -48,4 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
         generated = (pathlib.Path(tmp) / file.name).with_suffix(".pb.go")
         # Both Xray services call their source file command.proto.
         name = "stats.pb.go" if file.package == "xray.app.stats.command" else generated.name
-        shutil.copyfile(generated, here / name)
+        package = file.options.go_package.removeprefix("marzgo/internal/xray/wire").strip("/")
+        dest = here / package / name
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copyfile(generated, dest)

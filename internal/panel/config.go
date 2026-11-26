@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"log/slog"
+	"time"
 	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
@@ -12,12 +13,13 @@ import (
 )
 
 // A managed backend replaces its process and calls replay after every launch,
-// including rollback. Its inventory stays fixed over the server lifetime.
+// including rollback.
 type managedBackend interface {
-	Config() string
+	Inventory() *wire.Backend
+	ReadConfig() (string, error)
 	Running() bool
 	StreamLogs(context.Context, bool, func(string) error) error
-	Restart(context.Context, string, func() error) error
+	Restart(context.Context, string, func([]string) error) error
 }
 
 func (s *Server) managed(name string) (managedBackend, error) {
@@ -38,7 +40,12 @@ func (s *Server) FetchBackendConfig(_ context.Context, req *wire.Backend) (*wire
 	if err != nil {
 		return nil, err
 	}
-	return &wire.BackendConfig{Configuration: b.Config(), ConfigFormat: wire.ConfigFormat_JSON}, nil
+	source, err := b.ReadConfig()
+	if err != nil {
+		slog.Warn("Read backend config", "error", err)
+		return nil, status.Error(codes.Unknown, "Internal Server Error")
+	}
+	return &wire.BackendConfig{Configuration: source, ConfigFormat: wire.ConfigFormat_JSON}, nil
 }
 
 func (s *Server) RestartBackend(ctx context.Context, req *wire.RestartBackendRequest) (*wire.Empty, error) {
@@ -46,7 +53,7 @@ func (s *Server) RestartBackend(ctx context.Context, req *wire.RestartBackendReq
 	if err != nil {
 		return nil, err
 	}
-	err = s.users.Restart(ctx, s.ctx, b.Running, func(lifetime context.Context, replay func() error) error {
+	err = s.users.Restart(ctx, s.ctx, b.Running, func(lifetime context.Context, replay func([]string) error) error {
 		return b.Restart(lifetime, req.GetConfig().GetConfiguration(), replay)
 	})
 	if err != nil {
@@ -91,4 +98,37 @@ func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.Mar
 		return status.FromContextError(ctx.Err()).Err()
 	}
 	return err
+}
+
+// WatchBackend restores a failed child from the saved source and in-memory
+// panel intent. A concurrent manual restart can satisfy recovery first.
+func (s *Server) WatchBackend(b interface {
+	managedBackend
+	Exited() <-chan struct{}
+}, interval time.Duration) {
+	s.retries.Go(func() {
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-b.Exited():
+			}
+			for delay := interval; !b.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				err := s.users.Restart(s.ctx, s.ctx, b.Running, func(ctx context.Context, replay func([]string) error) error {
+					if b.Running() {
+						return nil
+					}
+					return b.Restart(ctx, "", replay)
+				})
+				if err != nil && s.ctx.Err() == nil {
+					slog.Warn("Xray recovery failed", "error", err)
+				}
+			}
+		}
+	})
 }

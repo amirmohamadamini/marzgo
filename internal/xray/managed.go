@@ -13,11 +13,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	"marzgo/internal/discovery"
+	panelwire "marzgo/internal/panel/wire"
 	"marzgo/internal/xray/wire"
 )
 
@@ -27,8 +31,9 @@ type Managed struct {
 	*Client
 	mu                    sync.Mutex
 	binary, path, address string
-	source                string
-	runtime               []byte
+	source, observed      string
+	generation            generation
+	version               string
 	process               *exec.Cmd
 	done                  <-chan struct{}
 	logs                  processLogs
@@ -37,8 +42,8 @@ type Managed struct {
 }
 
 // StartManaged tests and launches the saved source with a private control API.
-func StartManaged(ctx context.Context, binary, configPath, address, algorithm string, flows map[string]string) (*Managed, error) {
-	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, flows)
+func StartManaged(ctx context.Context, binary, configPath, address, algorithm, version string) (*Managed, error) {
+	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, version)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +56,7 @@ func StartManaged(ctx context.Context, binary, configPath, address, algorithm st
 
 // PrepareManaged reads and tests the source without starting an Xray server.
 // The caller must close the result, including after a preflight-only check.
-func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm string, flows map[string]string) (*Managed, error) {
+func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm, version string) (*Managed, error) {
 	path, err := filepath.EvalSymlinks(configPath)
 	if err != nil {
 		return nil, err
@@ -72,14 +77,13 @@ func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm 
 	if err != nil {
 		return nil, err
 	}
-	client, err := New(address, algorithm, flows)
+	m := &Managed{binary: binary, path: path, address: address, version: version, source: string(source), observed: string(source)}
+	m.generation, err = m.prepare(ctx, m.source)
 	if err != nil {
 		return nil, err
 	}
-	m := &Managed{Client: client, binary: binary, path: path, address: address, source: string(source)}
-	m.runtime, err = m.prepare(ctx, m.source)
+	m.Client, err = New(address, algorithm, m.generation.profiles)
 	if err != nil {
-		_ = m.Close()
 		return nil, err
 	}
 	return m, nil
@@ -92,21 +96,20 @@ func (m *Managed) Start(ctx context.Context) error {
 	if m.closed || m.process != nil {
 		return errors.New("Xray start requires an open, unstarted core")
 	}
-	return m.launch(ctx, m.runtime)
+	return m.launch(ctx, m.generation.runtime)
 }
 
-// Wait returns when the core closes or its child exits outside a successful
-// replacement. Restart holds mu across shutdown, launch, replay and rollback.
-func (m *Managed) Wait() {
-	for {
-		m.mu.Lock()
-		running, done := m.running(), m.done
-		m.mu.Unlock()
-		if !running {
-			return
-		}
-		<-done
-	}
+// Exited closes when the observed generation exits, including during replacement.
+func (m *Managed) Exited() <-chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.done
+}
+
+func (m *Managed) Inventory() *panelwire.Backend {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return proto.CloneOf(m.generation.inventory)
 }
 
 func (m *Managed) Running() bool {
@@ -127,75 +130,59 @@ func (m *Managed) running() bool {
 	}
 }
 
+// ReadConfig returns the editable file, including external edits that have not
+// been reloaded yet. Discovery continues to describe the committed generation.
+func (m *Managed) ReadConfig() (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, err := os.ReadFile(m.path)
+	if err != nil {
+		return "", err
+	}
+	m.observed = string(data)
+	return m.observed, nil
+}
+
 func (m *Managed) Config() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.source
 }
 
-// Compare the effective source settings before loading certificate files. A
-// valid same-path rotation only changes the private runtime PEM for this launch.
-func (m *Managed) prepare(ctx context.Context, source string) ([]byte, error) {
+type generation struct {
+	runtime   []byte
+	inventory *panelwire.Backend
+	profiles  map[string]discovery.AccountProfile
+}
+
+// Each generation keeps both its process input and the derived panel metadata.
+func (m *Managed) prepare(ctx context.Context, source string) (generation, error) {
+	inventory, profiles, err := discovery.Xray([]byte(source), m.version)
+	if err != nil {
+		return generation{}, err
+	}
+	if err := validateProfiles(profiles); err != nil {
+		return generation{}, err
+	}
 	fields, err := runtimeConfig([]byte(source), m.address)
 	if err != nil {
-		return nil, err
+		return generation{}, err
 	}
-	if m.runtime != nil {
-		old, err := runtimeConfig([]byte(m.source), m.address)
-		if err != nil {
-			return nil, err
-		}
-		for _, key := range []string{"inbounds", "api", "stats", "policy"} {
-			if !reflect.DeepEqual(fields[key], old[key]) {
-				return nil, fmt.Errorf("changing Xray %s is unsupported", key)
-			}
-		}
-	} else {
-		raw, err := json.Marshal(fields["inbounds"])
-		if err != nil {
-			return nil, err
-		}
-		if err := validateInventory(raw, m.flows); err != nil {
-			return nil, err
-		}
-	}
-	if err := snapshotTLS(fields); err != nil {
-		return nil, err
+	if err := snapshotTLS(fields, profiles); err != nil {
+		return generation{}, err
 	}
 	cfg, err := json.Marshal(fields)
 	if err != nil {
-		return nil, err
+		return generation{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.binary, "run", "-test", "-config", "stdin:")
-	cmd.Stdin, cmd.Dir = bytes.NewReader(cfg), filepath.Dir(m.path)
+	cmd.Stdin = bytes.NewReader(cfg)
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("Xray config test: %w", err)
+		return generation{}, fmt.Errorf("Xray config test: %w", err)
 	}
-	return cfg, nil
-}
-
-func validateInventory(raw json.RawMessage, flows map[string]string) error {
-	var list []struct {
-		Tag, Protocol string
-		Settings      struct{ Clients, Users []json.RawMessage }
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return fmt.Errorf("Xray inbounds: %w", err)
-	}
-	if len(list) == 0 || len(list) != len(flows) {
-		return errors.New("Xray inbounds differ from the managed VLESS inventory")
-	}
-	seen := make(map[string]bool, len(list))
-	for _, in := range list {
-		_, ok := flows[in.Tag]
-		if !ok || in.Tag == "" || seen[in.Tag] || in.Protocol != "vless" || len(in.Settings.Clients)+len(in.Settings.Users) > 0 {
-			return errors.New("managed Xray requires unique VLESS inbounds with empty client lists matching its inventory")
-		}
-		seen[in.Tag] = true
-	}
-	return nil
+	return generation{cfg, inventory, profiles}, nil
 }
 
 func (m *Managed) launch(ctx context.Context, cfg []byte) error {
@@ -208,7 +195,7 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 		return err
 	}
 	cmd := exec.Command(m.binary, "run", "-config", "stdin:")
-	cmd.Stdin, cmd.Dir = bytes.NewReader(cfg), filepath.Dir(m.path)
+	cmd.Stdin = bytes.NewReader(cfg)
 	done, err := m.logs.start(cmd)
 	if err != nil {
 		return err
@@ -252,7 +239,7 @@ func (m *Managed) stop() {
 
 // Restart calls replay after each fresh launch. The callback may use Add and
 // Remove and must replace the reconciler's view of installed memberships.
-func (m *Managed) Restart(ctx context.Context, config string, replay func() error) error {
+func (m *Managed) Restart(ctx context.Context, config string, replay func([]string) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || replay == nil {
@@ -264,8 +251,8 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func() erro
 	}
 	if config == "" {
 		config = string(saved)
-	} else if !bytes.Equal(saved, []byte(m.source)) {
-		return errors.New("Xray source changed on disk; reload it before saving an edit")
+	} else if string(saved) != m.source && string(saved) != m.observed {
+		return errors.New("Xray source changed on disk; fetch it before saving an edit")
 	}
 	next, err := m.prepare(ctx, config)
 	if err != nil {
@@ -291,10 +278,11 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func() erro
 		}
 	}
 	m.stop()
-	err = m.launch(ctx, next)
+	err = m.launch(ctx, next.runtime)
 	launched := err == nil
 	if launched {
-		err = replay()
+		m.profiles = next.profiles
+		err = replay(slices.Collect(maps.Keys(next.profiles)))
 	}
 	if err == nil && !m.running() {
 		err = errors.New("Xray exited during user replay")
@@ -313,21 +301,25 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func() erro
 		}
 	}
 	if err == nil {
-		m.source, m.runtime = config, next
+		m.source, m.observed, m.generation = config, config, next
 		return nil
 	}
 
 	// A partial replay or failed save still requires a fresh old generation.
-	rollback := context.WithoutCancel(ctx)
+	rollback := ctx
 	if launched && m.running() {
 		if drainErr := m.drain(rollback); drainErr != nil {
 			slog.Warn("failed to collect usage during Xray rollback", "error", drainErr)
 		}
 	}
 	m.stop()
-	restoreErr := m.launch(rollback, m.runtime)
+	m.profiles = m.generation.profiles
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	restoreErr := m.launch(rollback, m.generation.runtime)
 	if restoreErr == nil {
-		restoreErr = replay()
+		restoreErr = replay(slices.Collect(maps.Keys(m.profiles)))
 	}
 	if restoreErr == nil && !m.running() {
 		restoreErr = errors.New("restored Xray exited during replay")

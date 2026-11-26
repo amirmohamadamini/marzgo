@@ -3,17 +3,10 @@ services:
     build: .
     restart: always
     network_mode: host
-
     env_file: ./compose.backends.env
     environment:
-      XRAY_EXECUTABLE_PATH: "/usr/local/bin/xray"
-      XRAY_ASSETS_PATH: "/usr/local/lib/xray"
-      XRAY_CONFIG_PATH: "/var/lib/marznode/xray_config.json"
-      XRAY_RESTART_ON_FAILURE: "true"
-      XRAY_RESTART_ON_FAILURE_INTERVAL: "2"
-      SSL_CLIENT_CERT_FILE: "/var/lib/marznode/client.pem"
-      SSL_KEY_FILE: "./server.key"
-      SSL_CERT_FILE: "./server.cert"
-
+      XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
+      XRAY_ASSETS_PATH: /usr/local/lib/xray
+      XRAY_CONFIG_PATH: /var/lib/marznode/xray_config.json
     volumes:
-      - /var/lib/marznode:/var/lib/marznode
+      - ${MARZGO_DATA_DIR:-/var/lib/marznode}:/var/lib/marznode

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"marzgo/internal/discovery"
 )
 
 func TestConfigTestOutputIsPrivate(t *testing.T) {
@@ -22,7 +24,7 @@ func TestConfigTestOutputIsPrivate(t *testing.T) {
 	}
 	const source = `{"inbounds":[{"protocol":"vless","tag":"vpn"}],"fixture":"private config field"}`
 	m := &Managed{path: filepath.Join(dir, "config.json"), binary: checker, address: "127.0.0.1:8080",
-		Client: &Client{flows: map[string]string{"vpn": ""}}}
+		Client: &Client{profiles: map[string]discovery.AccountProfile{"vpn": {Protocol: "vless"}}}}
 	if _, err := m.prepare(t.Context(), source); err != nil {
 		t.Fatal(err)
 	}

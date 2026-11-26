@@ -23,7 +23,7 @@ import (
 	"marzgo/internal/snapshot"
 )
 
-// Server serves an inventory for the lifetime of its running backend.
+// Server serves the current inventory and user state of its running backend.
 type Server struct {
 	wire.UnimplementedMarzServiceServer
 	inventory *wire.BackendsResponse
@@ -46,8 +46,8 @@ func New(backend Backend, inventory []*wire.Backend) (*Server, error) {
 	if backend == nil || len(inventory) == 0 {
 		return nil, errors.New("panel requires a backend and its inventory")
 	}
-	if _, managed := backend.(managedBackend); managed && len(inventory) != 1 {
-		return nil, errors.New("a managed backend requires exactly one inventory entry")
+	if b, managed := backend.(managedBackend); managed && (len(inventory) != 1 || !proto.Equal(inventory[0], b.Inventory())) {
+		return nil, errors.New("a managed backend requires its active inventory")
 	}
 	names := make(map[string]bool, len(inventory))
 	tags := make(map[string]struct{})
@@ -95,6 +95,9 @@ func (s *Server) Close() {
 }
 
 func (s *Server) FetchBackends(context.Context, *wire.Empty) (*wire.BackendsResponse, error) {
+	if b, ok := s.backend.(managedBackend); ok {
+		return &wire.BackendsResponse{Backends: []*wire.Backend{b.Inventory()}}, nil
+	}
 	return proto.CloneOf(s.inventory), nil
 }
 

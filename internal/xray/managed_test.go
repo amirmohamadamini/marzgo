@@ -2,7 +2,6 @@ package xray
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,26 +11,9 @@ import (
 	"time"
 )
 
-func TestManagedInventory(t *testing.T) {
-	flows := map[string]string{"vpn": ""}
-	for _, raw := range []string{
-		`[{"protocol":"vmess","tag":"vpn"}]`,
-		`[{"protocol":"vless","tag":"other"}]`,
-		`[{"protocol":"vless","tag":"vpn","settings":{"clients":[{"id":"static"}]}}]`,
-		`[{"protocol":"vless","tag":"vpn","settings":{"users":[{"id":"static"}]}}]`,
-		`[{"protocol":"vless","tag":"vpn"},{"protocol":"vless","tag":"vpn"}]`,
-	} {
-		if err := validateInventory(json.RawMessage(raw), flows); err == nil {
-			t.Fatalf("accepted %s", raw)
-		}
-	}
-	if err := validateInventory(json.RawMessage(`[{"protocol":"vless","tag":"vpn","settings":{"clients":[]}}]`), flows); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestManagedReadinessAndPortOwnership(t *testing.T) {
 	dir := t.TempDir()
+	t.Chdir(dir)
 	binary := filepath.Join(dir, "xray")
 	// Only the actual run stays alive. It consumes stdin but never serves
 	// the API, so readiness must observe the deadline and stop the child.
@@ -39,7 +21,7 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "core.json")
-	if err := os.WriteFile(path, []byte(`{"inbounds":[{"protocol":"vless","tag":"vpn"}]}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"inbounds":[{"protocol":"vless","tag":"vpn","port":50123,"settings":{"decryption":"none"}}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -48,8 +30,8 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 	}
 	defer l.Close()
 	api := l.Addr().String()
-	flows := map[string]string{"vpn": ""}
-	if m, err := StartManaged(t.Context(), binary, path, api, "plain", flows); err == nil {
+
+	if m, err := StartManaged(t.Context(), binary, path, api, "plain", ""); err == nil {
 		m.Close()
 		t.Fatal("started on an occupied management address")
 	}
@@ -59,7 +41,7 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 	l.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	if m, err := StartManaged(ctx, binary, path, api, "plain", flows); !errors.Is(err, context.DeadlineExceeded) {
+	if m, err := StartManaged(ctx, binary, path, api, "plain", ""); !errors.Is(err, context.DeadlineExceeded) {
 		if m != nil {
 			m.Close()
 		}
@@ -67,16 +49,6 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "launched")); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestManagedRejectsChangedInventoryBeforeTesting(t *testing.T) {
-	const api = "127.0.0.1:8090"
-	const source = `{"inbounds":[{"protocol":"vless","tag":"vpn"}]}`
-	m := &Managed{source: source, runtime: []byte(source), address: api, binary: "must-not-run"}
-	_, err := m.prepare(t.Context(), `{"inbounds":[{"protocol":"vless","tag":"vpn2"}]}`)
-	if err == nil || err.Error() != "changing Xray inbounds is unsupported" {
-		t.Fatalf("got %v", err)
 	}
 }
 
@@ -125,14 +97,14 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 	for _, l := range listeners {
 		l.Close()
 	}
-	m, err := StartManaged(t.Context(), bin, path, api, "plain", map[string]string{"vpn": ""})
+	m, err := StartManaged(t.Context(), bin, path, api, "plain", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
 	for _, fault := range []string{"replay", "save"} {
 		calls := 0
-		err := m.Restart(t.Context(), source+"\n", func() error {
+		err := m.Restart(t.Context(), source+"\n", func([]string) error {
 			calls++
 			if calls > 1 {
 				return nil
@@ -160,7 +132,7 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 	if m.Running() {
 		t.Fatal("crashed process reported running")
 	}
-	if err := m.Restart(t.Context(), source+"\n", func() error { return nil }); err != nil {
+	if err := m.Restart(t.Context(), source+"\n", func([]string) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0640 {
@@ -174,16 +146,22 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, next := range []string{"", source} {
-		if err := m.Restart(t.Context(), next, func() error { t.Fatal("replayed on invalid or conflicting source"); return nil }); err == nil || !m.Running() || m.Config() != active {
+		if err := m.Restart(t.Context(), next, func([]string) error { t.Fatal("replayed on invalid or conflicting source"); return nil }); err == nil || !m.Running() || m.Config() != active {
 			t.Fatalf("accepted invalid or conflicting external edit: %v", err)
 		}
+	}
+	if disk, err := m.ReadConfig(); err != nil || disk != "invalid" {
+		t.Fatalf("editor should see external source: %q, %v", disk, err)
+	}
+	if err := m.Restart(t.Context(), source, func([]string) error { return nil }); err != nil || m.Config() != source {
+		t.Fatalf("failed to repair external edit after fetch: %v", err)
 	}
 	edited := source + "\n\n"
 	if err := os.WriteFile(path, []byte(edited), 0640); err != nil {
 		t.Fatal(err)
 	}
 	replays := 0
-	if err := m.Restart(t.Context(), "", func() error { replays++; return nil }); err != nil || replays != 1 || m.Config() != edited {
+	if err := m.Restart(t.Context(), "", func([]string) error { replays++; return nil }); err != nil || replays != 1 || m.Config() != edited {
 		t.Fatalf("reload from disk: %v, replays=%d", err, replays)
 	}
 }

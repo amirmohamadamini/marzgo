@@ -1,19 +1,17 @@
-FROM ghcr.io/xtls/xray-core:26.11.9 AS xray-image
+FROM golang:1.25-alpine AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/marzgo ./cmd/marzgo
 
-FROM python:3.12-alpine
+FROM ghcr.io/xtls/xray-core:26.11.9 AS xray
 
-ENV PYTHONUNBUFFERED=1
-
-COPY --from=xray-image /usr/local/bin/xray /usr/local/bin/xray
-COPY --from=xray-image /usr/local/share/xray/ /usr/local/lib/xray/
-
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates
 WORKDIR /app
-
-COPY requirements.txt .
-
-RUN apk add --no-cache alpine-sdk libffi-dev && pip install --no-cache-dir -r /app/requirements.txt && apk del -r alpine-sdk libffi-dev
-
-COPY marznode/ marznode/
-COPY marznode.py .
-
-CMD ["python3", "marznode.py"]
+COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
+COPY --from=xray /usr/local/share/xray/ /usr/local/lib/xray/
+COPY --from=builder /out/marzgo /usr/local/bin/marzgo
+ENTRYPOINT ["/usr/local/bin/marzgo"]

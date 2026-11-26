@@ -1,14 +1,14 @@
-// Command marzgo runs the Go node with one managed VLESS Xray backend.
+// Command marzgo runs the Go node with one managed Xray backend.
 package main
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -35,6 +36,10 @@ func main() {
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Error("load .env", "error", err)
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, *check)
@@ -64,7 +69,7 @@ func envBool(name string, fallback bool) (bool, error) {
 	}
 }
 
-func transport() ([]grpc.ServerOption, error) {
+func transport(check bool) ([]grpc.ServerOption, error) {
 	insecure, err := envBool("INSECURE", false)
 	if err != nil || insecure {
 		return nil, err
@@ -77,7 +82,11 @@ func transport() ([]grpc.ServerOption, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load SSL_CLIENT_CERT_FILE: %w", err)
 	}
-	pair, err := tls.LoadX509KeyPair(env("SSL_CERT_FILE", "./ssl_cert.pem"), env("SSL_KEY_FILE", "./ssl_key.pem"))
+	certFile, keyFile := env("SSL_CERT_FILE", "./ssl_cert.pem"), env("SSL_KEY_FILE", "./ssl_key.pem")
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		pair, err = generateKeyPair(certFile, keyFile, check)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("load SSL_CERT_FILE and SSL_KEY_FILE: %w", err)
 	}
@@ -92,12 +101,13 @@ func managementAddress(source []byte, check bool) (string, error) {
 	if address := os.Getenv("XRAY_API_ADDRESS"); address != "" {
 		return address, nil // PrepareManaged validates the loopback IP and port.
 	}
-	var config struct{ API struct{ Listen string } }
-	if err := json.Unmarshal(source, &config); err != nil {
-		return "", fmt.Errorf("read Xray API address: %w", err)
+	config, err := discovery.DecodeSource(source)
+	if err != nil {
+		return "", err
 	}
-	if config.API.Listen != "" {
-		return config.API.Listen, nil
+	api, _ := config["api"].(map[string]any)
+	if listen, _ := api["listen"].(string); listen != "" {
+		return listen, nil
 	}
 	// Xray's config test only parses this address. Do not reserve a port
 	// during preflight, which may run alongside the active node.
@@ -113,6 +123,13 @@ func managementAddress(source []byte, check bool) (string, error) {
 
 func run(ctx context.Context, check bool) error {
 	started := time.Now()
+	debug, err := envBool("DEBUG", false)
+	if err != nil {
+		return err
+	}
+	if debug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
 	for _, name := range []string{"XRAY_ENABLED", "HYSTERIA_ENABLED", "SING_BOX_ENABLED"} {
 		want := name == "XRAY_ENABLED"
 		enabled, err := envBool(name, want)
@@ -131,7 +148,7 @@ func run(ctx context.Context, check bool) error {
 	if _, err := net.ResolveTCPAddr("tcp", address); err != nil {
 		return fmt.Errorf("resolve SERVICE_ADDRESS: %w", err)
 	}
-	opts, err := transport()
+	opts, err := transport(check)
 	if err != nil {
 		return err
 	}
@@ -154,21 +171,26 @@ func run(ctx context.Context, check bool) error {
 	if err != nil {
 		return err
 	}
-	inventory, flows, err := discovery.Xray(source, string(version[1]))
-	if err != nil {
-		return err
-	}
 	api, err := managementAddress(source, check)
 	if err != nil {
 		return err
 	}
-	backend, err := xray.PrepareManaged(ctx, binary, path, api, env("AUTH_GENERATION_ALGORITHM", "xxh128"), flows)
+	backend, err := xray.PrepareManaged(ctx, binary, path, api, env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(version[1]))
 	if err != nil {
 		return err
 	}
 	defer backend.Close()
 	if backend.Config() != string(source) {
 		return errors.New("Xray config changed during discovery")
+	}
+	inventory := backend.Inventory()
+	autoRestart, err := envBool("XRAY_RESTART_ON_FAILURE", false)
+	if err != nil {
+		return err
+	}
+	seconds, err := strconv.ParseInt(env("XRAY_RESTART_ON_FAILURE_INTERVAL", "0"), 10, 64)
+	if err != nil || seconds > math.MaxInt64/int64(time.Second) {
+		return errors.New("XRAY_RESTART_ON_FAILURE_INTERVAL requires an integer interval in seconds")
 	}
 	if check {
 		slog.Info("node preflight passed", "xray", inventory.GetVersion(), "inbounds", len(inventory.Inbounds))
@@ -177,12 +199,14 @@ func run(ctx context.Context, check bool) error {
 	if err := backend.Start(ctx); err != nil {
 		return err
 	}
-	exited := make(chan struct{})
-	go func() {
-		backend.Wait()
-		close(exited)
-	}()
-	childFailure := errors.New("Xray exited; restart the node to request a fresh panel snapshot")
+	srv, err := panel.New(backend, []*wire.Backend{inventory})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+	if autoRestart {
+		srv.WatchBackend(backend, time.Duration(max(0, seconds))*time.Second)
+	}
 	// The TLS monitor probes every ten seconds with a two-second timeout. Keep
 	// the port closed long enough for it to observe the previous node's exit.
 	if len(opts) > 0 {
@@ -190,15 +214,8 @@ func run(ctx context.Context, check bool) error {
 		case <-time.After(time.Until(started.Add(13 * time.Second))):
 		case <-ctx.Done():
 			return nil
-		case <-exited:
-			return childFailure
 		}
 	}
-	srv, err := panel.New(backend, []*wire.Backend{inventory})
-	if err != nil {
-		return err
-	}
-	defer srv.Close()
 	rpc := srv.GRPCServer(opts...)
 	healthService := health.NewServer()
 	healthpb.RegisterHealthServer(rpc, healthService)
@@ -212,8 +229,6 @@ func run(ctx context.Context, check bool) error {
 	slog.Info("node service running", "address", listener.Addr(), "xray", inventory.GetVersion())
 	select {
 	case <-ctx.Done():
-	case <-exited:
-		err = childFailure
 	case err = <-served:
 	}
 	healthService.Shutdown()

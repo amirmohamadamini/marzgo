@@ -15,7 +15,7 @@ import (
 
 type lifecycleBackend struct {
 	testBackend
-	restart func(context.Context, string, func() error) error
+	restart func(context.Context, string, func([]string) error) error
 	logs    func(context.Context, bool, func(string) error) error
 }
 
@@ -23,9 +23,10 @@ func (b *lifecycleBackend) StreamLogs(ctx context.Context, include bool, send fu
 	return b.logs(ctx, include, send)
 }
 
-func (*lifecycleBackend) Config() string { return "{\n}\n" }
-func (*lifecycleBackend) Running() bool  { return true }
-func (b *lifecycleBackend) Restart(ctx context.Context, cfg string, replay func() error) error {
+func (*lifecycleBackend) Inventory() *wire.Backend    { return inventory()[0] }
+func (*lifecycleBackend) ReadConfig() (string, error) { return "{\n}\n", nil }
+func (*lifecycleBackend) Running() bool               { return true }
+func (b *lifecycleBackend) Restart(ctx context.Context, cfg string, replay func([]string) error) error {
 	return b.restart(ctx, cfg, replay)
 }
 
@@ -78,13 +79,13 @@ func TestCanceledRestartFinishesReplayBeforeSnapshot(t *testing.T) {
 		}
 		entered := make(chan struct{})
 		allowReplay := make(chan struct{})
-		b.restart = func(ctx context.Context, config string, replay func() error) error {
+		b.restart = func(ctx context.Context, config string, replay func([]string) error) error {
 			close(entered)
 			<-allowReplay
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return replay()
+			return replay([]string{"one"})
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		restarted := make(chan error, 1)
@@ -131,17 +132,17 @@ func TestFailedCandidateReplaysDesiredUsersOnRollback(t *testing.T) {
 	if _, err := s.RepopulateUsers(ctx, users); err != nil {
 		t.Fatal(err)
 	}
-	b.restart = func(_ context.Context, config string, replay func() error) error {
+	b.restart = func(_ context.Context, config string, replay func([]string) error) error {
 		if config != "candidate" {
 			t.Fatalf("unexpected config %q", config)
 		}
 		b.fail = map[uint32]error{2: errors.New("credential rejected")}
-		candidateErr := replay()
+		candidateErr := replay([]string{"one"})
 		delete(b.fail, 2)
 		if candidateErr == nil {
 			t.Fatal("acknowledged failed candidate replay")
 		}
-		if err := replay(); err != nil {
+		if err := replay([]string{"one"}); err != nil {
 			t.Fatal(err)
 		}
 		return candidateErr
@@ -171,9 +172,9 @@ func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
 		t.Fatal("accepted invalid user")
 	}
 	calls := 0
-	b.restart = func(_ context.Context, config string, replay func() error) error {
+	b.restart = func(_ context.Context, config string, replay func([]string) error) error {
 		calls++
-		return replay()
+		return replay([]string{"one"})
 	}
 	req := &wire.RestartBackendRequest{BackendName: "xray"}
 	if response, err := s.RestartBackend(ctx, req); response != nil || status.Code(err) != codes.Unknown || calls != 0 {
@@ -200,11 +201,11 @@ func TestFailedReplayStopsBeforeNextUser(t *testing.T) {
 	if _, err := s.RepopulateUsers(ctx, &wire.UsersData{UsersData: []*wire.UserData{user(1, "one"), user(2, "one")}}); err != nil {
 		t.Fatal(err)
 	}
-	b.restart = func(_ context.Context, config string, replay func() error) error {
+	b.restart = func(_ context.Context, config string, replay func([]string) error) error {
 		b.fail = map[uint32]error{1: errors.New("backend unavailable")}
-		err := replay()
+		err := replay([]string{"one"})
 		delete(b.fail, 1)
-		if restore := replay(); restore != nil {
+		if restore := replay([]string{"one"}); restore != nil {
 			t.Fatal(restore)
 		}
 		return err
