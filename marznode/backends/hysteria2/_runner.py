@@ -2,7 +2,7 @@ import asyncio
 import logging
 import tempfile
 from collections import deque
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import yaml
@@ -13,6 +13,7 @@ from anyio import (
     create_memory_object_stream,
 )
 
+from .._process import terminate_process
 from ._utils import get_version
 
 logger = logging.getLogger(__name__)
@@ -55,14 +56,7 @@ class Hysteria:
     async def stop(self):
         process = self._process
         if self.running:
-            with suppress(ProcessLookupError):
-                process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), timeout=3)
-            except asyncio.TimeoutError:
-                with suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
+            await terminate_process(process)
         if self._capture_task is not None:
             await self._capture_task
             self._capture_task = None

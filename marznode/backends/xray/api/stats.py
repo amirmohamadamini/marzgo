@@ -67,7 +67,6 @@ class OutboundStatsResponse:
 class Stats(XrayAPIBase):
     """Xray-core stat commands"""
 
-    # TODO: refactor and remove duplicate methods using an string enum class for pattern
     async def get_sys_stats(self) -> SysStatsResponse:
         """Get System stats from Xray-core"""
         try:
@@ -144,39 +143,32 @@ class Stats(XrayAPIBase):
         """returns statistics of all outbounds"""
         return await self.__query_stats("outbound>>>", reset=reset)
 
-    async def get_user_stats(
-        self, email: str, reset: bool = False
-    ) -> UserStatsResponse:
-        """returns statistics of a specific user"""
+    async def _traffic_pair(self, pattern: str, reset: bool) -> tuple[int, int]:
         uplink, downlink = 0, 0
-        for stat in await self.__query_stats(f"user>>>{email}>>>", reset=reset):
+        for stat in await self.__query_stats(pattern, reset=reset):
             if stat.link == "uplink":
                 uplink = stat.value
             elif stat.link == "downlink":
                 downlink = stat.value
+        return uplink, downlink
 
+    async def get_user_stats(
+        self, email: str, reset: bool = False
+    ) -> UserStatsResponse:
+        """returns statistics of a specific user"""
+        uplink, downlink = await self._traffic_pair(f"user>>>{email}>>>", reset)
         return UserStatsResponse(email=email, uplink=uplink, downlink=downlink)
 
     async def get_inbound_stats(
         self, tag: str, reset: bool = False
     ) -> InboundStatsResponse:
         """returns statistics of an inbound"""
-        uplink, downlink = 0, 0
-        for stat in await self.__query_stats(f"inbound>>>{tag}>>>", reset=reset):
-            if stat.link == "uplink":
-                uplink = stat.value
-            elif stat.link == "downlink":
-                downlink = stat.value
+        uplink, downlink = await self._traffic_pair(f"inbound>>>{tag}>>>", reset)
         return InboundStatsResponse(tag=tag, uplink=uplink, downlink=downlink)
 
     async def get_outbound_stats(
         self, tag: str, reset: bool = False
     ) -> OutboundStatsResponse:
         """returns statistics of an outbound"""
-        uplink, downlink = 0, 0
-        for stat in await self.__query_stats(f"outbound>>>{tag}>>>", reset=reset):
-            if stat.link == "uplink":
-                uplink = stat.value
-            elif stat.link == "downlink":
-                downlink = stat.value
+        uplink, downlink = await self._traffic_pair(f"outbound>>>{tag}>>>", reset)
         return OutboundStatsResponse(tag=tag, uplink=uplink, downlink=downlink)

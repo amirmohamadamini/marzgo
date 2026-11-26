@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from collections import deque
-from contextlib import suppress
 
 from anyio import (
     BrokenResourceError,
@@ -13,6 +12,7 @@ from anyio import (
 )
 from anyio.streams.memory import MemoryObjectReceiveStream
 
+from .._process import terminate_process
 from ._config import XrayConfig
 from ._utils import get_version
 
@@ -63,15 +63,9 @@ class XrayCore:
         if process is None or process.returncode is not None:
             return
 
-        with suppress(ProcessLookupError):
-            process.terminate()
-        try:
-            await asyncio.wait_for(process.wait(), timeout=3)
-        except asyncio.TimeoutError:
-            logger.debug("killing xray process")
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+        await terminate_process(
+            process, on_timeout=lambda: logger.debug("killing xray process")
+        )
 
     async def __capture_process_logs(self, process):
         """Keep draining the process pipes even when a log reader falls behind."""

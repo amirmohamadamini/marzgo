@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,7 +33,7 @@ type Server struct {
 	usageGate chan struct{}
 	pending   *wire.UsersStats // protected by usageGate through the response write
 	cancel    context.CancelFunc
-	done      chan struct{}
+	retries   sync.WaitGroup
 }
 
 type Backend interface {
@@ -80,19 +81,17 @@ func New(backend Backend, inventory []*wire.Backend) (*Server, error) {
 		ctx:       ctx,
 		usageGate: make(chan struct{}, 1),
 		cancel:    cancel,
-		done:      make(chan struct{}),
 	}
-	go func() {
-		defer close(s.done)
+	s.retries.Go(func() {
 		s.users.RunRetries(ctx)
-	}()
+	})
 	return s, nil
 }
 
 // Close stops and joins the background retry worker after serving RPCs.
 func (s *Server) Close() {
 	s.cancel()
-	<-s.done
+	s.retries.Wait()
 }
 
 func (s *Server) FetchBackends(context.Context, *wire.Empty) (*wire.BackendsResponse, error) {

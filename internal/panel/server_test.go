@@ -37,6 +37,21 @@ func (*testBackend) Remove(context.Context, snapshot.Target, string) error { ret
 
 func (*testBackend) Usage(context.Context) (map[uint32]uint64, error) { return nil, nil }
 
+type shutdownBackend struct {
+	testBackend
+	retryStarted chan struct{}
+	releaseRetry chan struct{}
+}
+
+func (b *shutdownBackend) Add(ctx context.Context, u snapshot.Target, tag string) error {
+	if err := b.testBackend.Add(ctx, u, tag); err != nil {
+		return err
+	}
+	close(b.retryStarted)
+	<-b.releaseRetry
+	return ctx.Err()
+}
+
 func inventory() []*wire.Backend {
 	return []*wire.Backend{{
 		Name: "xray", Type: proto.String("xray"), Version: proto.String(""),
@@ -149,6 +164,42 @@ func TestSnapshotRetriesOnlyUncertainUsersAfterMixedFailures(t *testing.T) {
 		s.Close()
 		if !slices.Equal(b.adds, []uint32{1, 2, 2}) {
 			t.Fatal(b.adds)
+		}
+	})
+}
+
+func TestConcurrentCloseJoinsInFlightRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &shutdownBackend{
+			testBackend:  testBackend{fail: map[uint32]error{1: reconcile.ErrUncertain}},
+			retryStarted: make(chan struct{}),
+			releaseRetry: make(chan struct{}),
+		}
+		s, err := New(b, inventory())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if err := s.SyncUsers(&testStream{items: []*wire.UserData{user(1, "one")}}); err != nil {
+			t.Fatal(err)
+		}
+		<-b.retryStarted
+
+		closed := make(chan struct{}, 2)
+		for range cap(closed) {
+			go func() {
+				s.Close()
+				closed <- struct{}{}
+			}()
+		}
+		<-s.ctx.Done()
+		synctest.Wait()
+		if len(closed) != 0 {
+			t.Error("Close returned before the retry finished")
+		}
+		close(b.releaseRetry)
+		for range cap(closed) {
+			<-closed
 		}
 	})
 }

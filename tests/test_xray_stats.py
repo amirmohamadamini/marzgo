@@ -7,7 +7,9 @@ from grpclib.exceptions import GRPCError
 from marznode.backends.xray.api import XrayAPI
 from marznode.backends.xray.api.exceptions import XConnectionError
 from marznode.backends.xray.api.proto.app.stats.command import command_pb2
-from marznode.backends.xray.api.stats import StatResponse
+from marznode.backends.xray.api.stats import (
+    InboundStatsResponse, OutboundStatsResponse, StatResponse, UserStatsResponse,
+)
 from marznode.backends.xray.xray_backend import XrayBackend
 
 
@@ -46,6 +48,22 @@ class XrayStatsTest(unittest.IsolatedAsyncioTestCase):
         stats = await self.backend._api.get_users_stats()
         self.assertEqual(stats[0], StatResponse("7.user.name", "user", "downlink", 12))
         self.assertEqual(len(stats), 5)
+
+    async def test_individual_stats_keep_last_value_for_each_direction(self):
+        api = self.backend._api
+        for kind, query, response_type in (
+            ("user", api.get_user_stats, UserStatsResponse),
+            ("inbound", api.get_inbound_stats, InboundStatsResponse),
+            ("outbound", api.get_outbound_stats, OutboundStatsResponse),
+        ):
+            with self.subTest(kind=kind):
+                response = self.query.return_value = command_pb2.QueryStatsResponse()
+                for direction, value in (("uplink", 4), ("other", 7), ("uplink", 9)):
+                    response.stat.add(name=f"{kind}>>>example>>>traffic>>>{direction}", value=value)
+                self.assertEqual(await query("example", reset=True), response_type("example", 9, 0))
+                self.query.assert_awaited_with(
+                    command_pb2.QueryStatsRequest(pattern=f"{kind}>>>example>>>", reset=True)
+                )
 
     async def test_reports_name_errors_before_invalid_user_ids(self):
         response = self.query.return_value = command_pb2.QueryStatsResponse()
