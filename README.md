@@ -1,53 +1,188 @@
 # Marzgo
 
-Marzgo is a Go node for the existing Marzneshin panel. It manages Xray and speaks the panel's existing gRPC protocol. The default Docker image and Compose service run Go. The Python reference from Marznude remains available as a rollback image. [Verification and benchmark details](GO-REWRITE.md)
+Marzgo is an Xray node for the existing Marzneshin panel. It speaks the panel’s gRPC protocol and manages Xray as a child process. The default Compose service runs Go. The repository also ships an Xray-only Python image for rollback.
+
+- [Deploy a new node](#run-the-node)
+- [Migrate an existing Python node](#migrate-an-existing-python-node)
+- [Roll back](#rollback)
+- [Implementation and verification](GO-REWRITE.md)
 
 ## Run the node
 
-Place your Xray configuration at `/var/lib/marznode/xray_config.json` and the panel's trusted client certificate at `/var/lib/marznode/client.pem`. On a new node, startup generates the server identity in the same directory as `server.cert` and `server.key`. To use a different host directory, set `MARZGO_DATA_DIR` to its absolute path. Compose mounts it at `/var/lib/marznode` inside both images. The Xray executable and its geo assets ship in the image.
+You need a Linux node host with Docker Engine and the Compose plugin, access to this private repository, and a running Marzneshin panel with a sudo administrator account. Run the Compose commands on the node host from the checkout.
 
-**For an existing installation, preserve the current identity and inventory before recreating the container.** Back up the configuration, the server keypair, trusted panel certificate, and panel host/service associations. Some earlier Python containers kept their server identity under `/app`. Inspect the current mounts and copy that container's actual keypair into the mounted directory when needed. Preserve custom certificate mounts and paths in your Compose overrides. Keep the same Compose project, service address, port, credential algorithm and panel entry.
+### 1. Get the code and prepare Xray
+
+Authenticate Git to GitHub with an account that has repository access, then clone the deployment branch.
 
 ```sh
-docker compose build
+git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git
+cd marzgo
+sudo install -d -m 0750 /var/lib/marznode
+sudo install -m 0600 xray_config.json /var/lib/marznode/xray_config.json
+sudoedit /var/lib/marznode/xray_config.json
+```
+
+Use your Xray source configuration or adapt the [included example](xray_config.json), which defines the `vmess HTTP` inbound on TCP port `2086` without proxy TLS. Give each panel-managed inbound a unique tag and configure its listener, transport and security for your deployment. For TLS transports, mount the proxy certificates where Xray can read them inside the container. The image includes Xray and its geo assets.
+
+Compose uses host networking. Make the Xray inbound ports reachable from clients and allow TCP `53042` from the panel host or network over the node’s management path. Choose ports that are free on the node host.
+
+### 2. Install the panel certificate and start Marzgo
+
+In Marzneshin, open **Settings → Certificate** and copy the panel’s public certificate. Save the full PEM block, including the `BEGIN CERTIFICATE` and `END CERTIFICATE` lines, to `/var/lib/marznode/client.pem` on the node host. The panel keeps its private key. Marzgo generates its own `server.cert` and `server.key` in the data directory on first startup. The management certificate files and Xray proxy TLS certificates serve different connections.
+
+```sh
+sudoedit /var/lib/marznode/client.pem
+docker compose build marznode
 docker compose run --rm --no-deps marznode -check
-docker compose up -d --no-build
+docker compose up -d --no-build marznode
 docker compose logs --tail=50 marznode
 ```
 
-Preflight validates discovery, management TLS and the Xray process configuration without binding ports or persisting generated keys. The service uses host networking, mutual TLS, port 53042 and XXH128 credentials by default. An existing plaintext grpcio deployment can set `INSECURE=true`. Keep its existing network access controls. Supply environment values through the shell, Compose's `.env`, or an override with an additional `env_file`. Set `AUTH_GENERATION_ALGORITHM=plain` for a panel that uses PLAIN. `SERVICE_ADDRESS`, `SERVICE_PORT`, `SSL_KEY_FILE`, `SSL_CERT_FILE` and `SSL_CLIENT_CERT_FILE` configure the control connection. A configured Xray management address must use a loopback IP and agree with `XRAY_API_ADDRESS` if supplied.
+Continue to `up` after `-check` reports `node preflight passed`. The check validates the Xray source, discoverable inbounds and TLS inputs without binding ports or persisting generated keys. In mutual TLS mode, allow at least 13 seconds from process startup for the `node service running` log. Use `docker compose ps marznode` and the logs if startup fails or the container keeps restarting.
 
-If an earlier Go canary or a different project still owns the ports, stop that container before starting this service. Active proxy connections end during replacement. Wait for the existing panel entry to become healthy, compare its discovered tags and service/host associations with the backup, and verify a fresh connection using an existing subscription.
+### 3. Connect the panel and verify a subscription
 
-## Python rollback
+1. In **Nodes → Add Node**, enter a name and a hostname or IP reachable from the panel process. Set **Port** to `53042` or your configured `SERVICE_PORT`, and set **Connection Backend** to **grpclib** for mutual TLS. Leave **Usage Coefficient** at `1` unless you need different accounting.
+2. Wait for the node to become healthy and confirm that the panel discovered your Xray inbound tags. In **Hosts**, select the discovered inbound and set its host **Address** to the hostname or IP clients should use. The panel’s default `{SERVER_IP}` resolves to the panel’s public IP, which can differ from the node’s address.
+3. Assign a discovered inbound to a service and the service to a test user. Import that user’s subscription and make a new request through the proxy. Check the proxy certificate and SNI for TLS inbounds.
 
-Both Compose files define the same service, `marznode`. Run the rollback from the same project and data directory, with the same environment and custom mounts. Include any local override files explicitly when using `-f`. To restore an earlier source configuration, use the corresponding backup.
+### Compose settings
+
+Set overrides in the checkout’s `.env` or export them before running Compose. If you use a custom `--env-file` or Compose override, pass it to every command that uses the deployment. Use an absolute host path for `MARZGO_DATA_DIR` and put the files in that directory. Both images mount it at `/var/lib/marznode` inside the container.
+
+| Setting | Compose default | When to change it |
+| --- | --- | --- |
+| `MARZGO_DATA_DIR` | `/var/lib/marznode` | Use a different host data directory. |
+| `SERVICE_ADDRESS`, `SERVICE_PORT` | `0.0.0.0`, `53042` | Choose the management bind address and port. Set the panel entry to the reachable address and port. |
+| `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |
+| `AUTH_GENERATION_ALGORITHM` | `xxh128` | Match the panel’s value. Set `plain` only if the panel uses PLAIN credentials. |
+| `SSL_CERT_FILE`, `SSL_KEY_FILE`, `SSL_CLIENT_CERT_FILE` | `server.cert`, `server.key`, `client.pem` under `/var/lib/marznode` | Use a different path inside the container or preserve an existing certificate mount. |
+| `XRAY_API_ADDRESS` | Auto-selected loopback address when the source omits `api.listen` | If set, use a loopback IP and port. It must agree with any `api.listen` in the source. |
+
+The [Compose file](compose.yml) sets the Xray executable, asset and source paths under `environment`. Use a Compose override to change those container paths or add mounts. Keep the source in a writable mounted directory if operators will save edits from the panel.
+
+## Migrate an existing Python node
+
+Use a maintenance window. The cutover ends active proxy connections, and the panel needs to reconnect and send a full user snapshot. The procedure below keeps the original Python container and deployment files available for [rollback](#rollback). If you run Python directly, back up its effective configuration and credentials and use its process supervisor for the old node’s stop and start steps.
+
+### 1. Record the live configuration and make backups
+
+- Record the existing Compose project, files, environment, image tag and ID, mounts and service name. If the panel and Python node share a project, identify the node service so you can stop just that service during the cutover.
+- Back up the panel database. Record the current Xray tags and their host and service associations. Marzneshin deletes missing tags and their associations during discovery, so preserve the full inventory and the exact tag names.
+- Back up the original Xray source, mounted data, proxy certificate files and management keypair. In mutual TLS mode, preserve the trusted panel client certificate as well. Keep backups and private keys in access-restricted storage outside the checkout. Pause config edits while you stage and switch the node.
+- If the node serves any Hysteria or sing-box services, move those users to working Xray inbounds, update subscription hosts as needed and verify client access before switching. Both images in this repository require Xray and reject enabled Hysteria or sing-box.
+
+Use the original deployment’s Compose options for these commands. The example assumes the original service is `marznode` and has one container. Set `old_dir`, `old_project`, and the `-f` filename to its actual values. The bundled panel project uses `docker-compose.yml`. Include its override files or `--env-file` in the function if it uses them.
 
 ```sh
-docker compose -f compose.python.yml build
-docker compose -f compose.python.yml up -d --no-build --force-recreate
+old_dir=/absolute/path/to/original/deployment
+old_project=existing-project
+old_node() {
+  docker compose --project-directory "$old_dir" -p "$old_project" \
+    -f "$old_dir/compose.yml" "$@"
+}
+old_node ps marznode
+old_container=$(old_node ps -q marznode)
+docker inspect --format 'Image={{.Config.Image}} ID={{.Image}} WorkDir={{.Config.WorkingDir}} Restart={{json .HostConfig.RestartPolicy}}' "$old_container"
+docker inspect --format '{{json .Mounts}}' "$old_container"
 ```
 
-To return to Go, run `docker compose up -d --build --force-recreate`. For direct execution, build `go build ./cmd/marzgo` or install the Python reference with Python 3.12+ and `pip install .`, then run `python marznode.py`. Both read configuration from environment variables and a local `.env`. The example environment file lists the direct-runtime settings.
+For the default data mount, save the exact original image and copy the data as follows. Substitute the actual host path from the inspection if it differs. Back up any additional mounts separately.
+
+```sh
+backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
+old_image=$(docker inspect --format '{{.Image}}' "$old_container")
+docker image save -o "$backup_dir/python-image.tar" "$old_image"
+sudo cp -a /var/lib/marznode "$backup_dir/data"
+```
+
+### 2. Stage Go alongside the old project
+
+Clone the `marzgo` branch into a separate checkout. Use a distinct Compose project, such as `marzgo-go`, and copy the backed-up data to a separate host directory.
+
+```sh
+sudo install -d -m 0750 /var/lib/marzgo
+sudo cp -a "$backup_dir/data/." /var/lib/marzgo/
+```
+
+In the new checkout’s `.env`, set `MARZGO_DATA_DIR=/var/lib/marzgo`. Preserve the source file name `xray_config.json`, or supply a Compose override for `XRAY_CONFIG_PATH`. Recreate any extra mounts at the container paths referenced by the Xray source.
+
+If the old Python container stored its keypair in its writable container layer, copy it out before recreating or removing that container. For the original `/app` paths, assuming the copied data is staged at `/var/lib/marzgo`, run this from the shell where `old_node` is defined. Substitute the effective paths if the old node used different ones.
+
+```sh
+old_node cp marznode:/app/server.cert "$backup_dir/server.cert"
+old_node cp marznode:/app/server.key "$backup_dir/server.key"
+chmod 0600 "$backup_dir/server.key"
+sudo install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+```
+
+Carry over the management bind address and port, the panel connection mode, the credential algorithm and any custom VLESS REALITY flow. For example, a Python node bundled with Marzneshin can use `SERVICE_ADDRESS=127.0.0.1` and `INSECURE=true` with the panel’s `grpcio` backend. Set those values explicitly if that is your current setup. Keep the same panel node entry and address throughout the cutover.
+
+From the new checkout, build and check the Go image while Python is still serving. Include any custom Compose options on every line. Compare the tagged Xray inbounds in the candidate source with the recorded inventory before proceeding. For a rehearsal, use an isolated panel and candidate node with separate data and unused ports. Verify discovery, service assignments and a fresh proxy connection there before using the existing panel entry.
+
+```sh
+project=marzgo-go
+docker compose -p "$project" build marznode
+docker compose -p "$project" run --rm --no-deps marznode -check
+```
+
+### 3. Switch and verify
+
+Pause automation that starts the original node, including whole-project Compose starts. Disable its container restart policy at cutover so a Docker daemon restart cannot start both nodes.
+
+```sh
+old_node stop marznode &&
+  docker update --restart=no "$old_container" &&
+  docker compose -p "$project" up -d --no-build marznode
+docker compose -p "$project" logs --tail=50 marznode
+```
+
+Confirm that the existing panel entry becomes healthy, the inbound tags and their host and service associations match your record, and an existing subscription can establish a fresh proxy connection. Check every transport in use before ending the maintenance window. If a check fails, use the original deployment rollback below. After accepting the cutover, update the original deployment’s automation to exclude the old node service.
+
+## Rollback
+
+### Return to the original Python deployment
+
+From the migration shell, stop and remove the Go container before starting the retained Python container. This keeps the Go data directory and releases its ports. After Python starts, restore its recorded container restart policy with `docker update`, for example `docker update --restart=always "$old_container"` if it previously used `always`.
+
+```sh
+docker compose -p "$project" rm --stop --force marznode && old_node start marznode
+old_node logs --tail=50 marznode
+```
+
+If the original container is gone, recreate that service using its saved deployment definition, original image and backed-up data and keypair. If needed, load the image with `docker image load -i "$backup_dir/python-image.tar"` and tag it with the image reference used by the original service. If a discovery changed panel inventory, bring the original node back first and recover the affected host and service associations from your backup. Confirm panel health, inventory and a fresh proxy connection.
+
+### Switch to the bundled Python image
+
+Use this option to run this repository’s Xray-only Python implementation. From the Marzgo checkout, keep the same Compose project name, data directory, environment, and equivalent custom mounts. Set `project` to the running Go project name. Include override files after `-f compose.python.yml` and verify they resolve to the Python image. Restore the matching pre-change Xray source backup if edits made under Go need to be reverted.
+
+```sh
+docker compose -p "$project" -f compose.python.yml build marznode
+docker compose -p "$project" -f compose.python.yml up -d --no-build --force-recreate marznode
+docker compose -p "$project" -f compose.python.yml logs --tail=50 marznode
+```
+
+Verify panel health, inventory and a fresh proxy connection once the panel resynchronizes. To switch back to Go, reuse the same project and its Go Compose files.
+
+```sh
+docker compose -p "$project" up -d --build --force-recreate marznode
+```
 
 ## Xray configuration and subscriptions
 
-The node manages tagged VLESS, VMess, Trojan and classic Shadowsocks inbounds. PLAIN and XXH128 produce the same UUIDs and passwords as the Python node. Dynamic Shadowsocks accounts use ChaCha20-IETF-Poly1305. Preflight rejects Shadowsocks 2022, VLESS encryption modes requiring a different subscription, and static Shadowsocks email addresses with the panel’s `<decimal user ID>.` prefix. Utility inbounds and routing settings stay in the running Xray configuration. Xray validates the source against the bundled core version. Never reuse a panel-managed account's email or credentials for a static user on the same inbound.
+The node manages tagged VLESS, VMess, Trojan and classic Shadowsocks inbounds. PLAIN and XXH128 produce the same UUIDs and passwords as the Python node. Dynamic Shadowsocks uses ChaCha20-IETF-Poly1305. Preflight rejects Shadowsocks 2022, VLESS decryption modes that require different subscriptions, and static Shadowsocks email addresses with the panel’s `<decimal user ID>.` prefix. Utility inbounds and routing stay in the running Xray configuration. Give static users their own email addresses and credentials.
 
-The panel receives subscription settings for TCP/raw, WebSocket, gRPC, HTTP upgrade, split HTTP/XHTTP and the other transport aliases recognized by the reference resolver. Transport availability also depends on the pinned Xray binary and the subscription client. For REALITY, discovery derives the public key from the private key and publishes server names and the first short ID. VLESS over TCP/raw REALITY uses `XRAY_VLESS_REALITY_FLOW`, which defaults to `xtls-rprx-vision`. For ordinary TLS, set an appropriate subscription host address or SNI. The panel's clients must trust the proxy certificate. A WS+TLS server must negotiate HTTP/1.1 for the WebSocket upgrade when the client also offers h2.
+The panel receives subscription settings for TCP/raw, WebSocket, gRPC, HTTP upgrade, split HTTP/XHTTP and other transport aliases recognized by the Python reference. Transport availability also depends on the bundled Xray binary and the subscription client. For REALITY, discovery derives the public key from the private key and publishes the configured server names and first short ID. VLESS over TCP/raw REALITY uses `XRAY_VLESS_REALITY_FLOW`, which defaults to `xtls-rprx-vision`. For WS+TLS, ensure the server can negotiate HTTP/1.1 for the WebSocket upgrade when a client also offers h2.
 
-The panel config editor reads the original source, including inline credentials. Discovery sends only subscription metadata. Mount proxy certificate files inside the container and restart Xray from the panel after renewing them. Keep the source file inside a writable mounted directory for atomic replacement.
-
-A panel config edit preflights the candidate, starts Xray, replays retained user memberships and publishes the new inventory following a successful save. A failed replacement attempts to restore the previous process and memberships. Removing a tag can cause Marzneshin to delete its host and service associations. Back up the panel database before intentionally retiring tags. The existing panel gives a config save five seconds, including rediscovery and its next snapshot. Check actual proxy access after a timeout.
+The panel config editor reads the original source, including any inline credentials. Discovery sends subscription metadata. Mount proxy certificate files inside the container and restart Xray after renewal. A successful panel config edit validates the candidate, starts Xray, replays existing users and publishes the new inventory. A failed replacement attempts to restore the previous Xray process and users. The panel gives a save five seconds, including rediscovery and its next snapshot. After a timeout, check the saved source, node status and a fresh proxy connection.
 
 ## Recovery, traffic and logs
 
-Compose enables automatic Xray restart after two seconds. A running node restores its users after a child restart. After a full node restart, user restoration needs the panel's next complete snapshot. The mutual-TLS listener stays closed for at least 13 seconds at startup so the existing grpclib monitor can detect a fast restart. The plaintext grpcio monitor uses connection-state changes and can reconnect sooner.
+Compose enables automatic Xray restart after two seconds. A running node replays users after an Xray child restart. After a full node restart, the panel must send a complete snapshot. In mutual TLS mode the management listener waits at least 13 seconds from startup so the `grpclib` monitor can observe the disconnect. The plaintext `grpcio` monitor can reconnect sooner.
 
-Traffic reads reset Xray's counters. The Go node serializes reads and retains a batch for retry after a locally detected failure to send the response. A process crash or loss after the local send can still lose usage because the panel protocol has no database acknowledgement. Backend replacement drains available counters, with a short gap between the final read and process exit.
+Traffic reads reset Xray’s counters. The Go node serializes reads and keeps a batch for retry when it detects a response send failure. A crash or loss after the local send can still lose usage because the panel protocol has no database acknowledgment. Backend replacement drains available counters before process exit.
 
-The panel log viewer can replay up to 100 recent Xray stdout/stderr records and follow new output across child replacement. A slow viewer can miss new records. A full node restart clears the history. Xray sends access and error logs configured for file output directly to those files.
+The panel log viewer can replay up to 100 recent Xray stdout/stderr records and follow new output across child replacement. A slow viewer can miss new records. A full node restart clears the history. Xray writes any access and error logs configured for file output to those files.
 
-## Moving from other backends
-
-Both runtimes stop before serving the panel if `HYSTERIA_ENABLED=true`, `SING_BOX_ENABLED=true` or `XRAY_ENABLED=false`. Move services on the old backends to working Xray inbounds, update subscription hosts and credentials as needed, and verify a fresh connection before switching. Marzneshin removes missing inbound tags during discovery.
+For direct execution, build `go build ./cmd/marzgo` using the toolchain in [go.mod](go.mod). Install Xray and set the runtime paths and connection settings in your environment or a local `.env`, using [.env.example](.env.example) as a starting point. For the Python reference, use Python 3.12 or newer, install with `pip install .` and run `python marznode.py`.
