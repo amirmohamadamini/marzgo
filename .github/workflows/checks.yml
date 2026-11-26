@@ -22,3 +22,27 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Build Go canary image and check authenticated startup
+        env:
+          SERVICE_ADDRESS: 127.0.0.1
+          SERVICE_PORT: "25980"
+        run: |
+          export MARZGO_DATA_DIR="$RUNNER_TEMP/marzgo-node"
+          mkdir -m 700 "$MARZGO_DATA_DIR"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -keyout "$MARZGO_DATA_DIR/server.key" -out "$MARZGO_DATA_DIR/server.cert"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=panel \
+            -keyout "$RUNNER_TEMP/panel.key" -out "$MARZGO_DATA_DIR/client.pem"
+          echo '{"inbounds":[{"tag":"vpn","listen":"127.0.0.1","port":25981,"protocol":"vless","settings":{"clients":[],"decryption":"none"}}],"outbounds":[{"protocol":"freedom"}]}' > "$MARZGO_DATA_DIR/xray_config.json"
+          compose=(docker compose -p marzgo-ci -f compose.go.yml)
+          trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
+          "${compose[@]}" build
+          "${compose[@]}" run --rm --no-deps marzgo -check
+          "${compose[@]}" up --no-build -d
+          for attempt in {1..45}; do
+            if timeout 2 openssl s_client -connect 127.0.0.1:25980 -alpn h2 -brief -verify_return_error \
+              -CAfile "$MARZGO_DATA_DIR/server.cert" -cert "$MARZGO_DATA_DIR/client.pem" \
+              -key "$RUNNER_TEMP/panel.key" </dev/null 2>/dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1

@@ -1,12 +1,13 @@
 # Working on Marzgo
 
-Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for completed milestones, integration fixtures and outstanding work. The inherited Python implementation is the behavior reference. Docker Compose currently launches that Python implementation.
+Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for completed milestones, integration fixtures and outstanding work. The inherited Python implementation is the behavior reference. The default Compose file launches Python. The opt-in `compose.go.yml` builds the Go canary.
 
 ## Code map
 
 | Path | Responsibility |
 | --- | --- |
 | `marznode/service/service.proto` | Canonical panel protocol. Regenerate the Go panel bindings with `go generate ./internal/panel` after an intentional generator change. |
+| `cmd/marzgo`, `internal/discovery` | Standalone node, config preflight, startup and normalized VLESS inventory. |
 | `internal/panel` | Panel RPCs, transport compatibility, error mapping and response delivery. |
 | `internal/snapshot`, `internal/reconcile` | Validate desired users, track confirmed and uncertain operations, and apply updates in order. |
 | `internal/xray` | Xray management calls, account identity, managed process replacement and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
@@ -36,6 +37,6 @@ For live checks, set `XRAY_BIN` to an absolute Xray executable path, `PANEL_ROOT
 go test -race -count=1 -v ./integration
 ```
 
-Without these variables the corresponding live tests skip. Read the verbose output before reporting a live result. If changing the Python reference or packaging, run `python -m unittest discover -s tests -v` in a Python 3.12+ environment with the package installed. Verify Compose changes with `docker compose build`.
+Set `MARZNODE_PYTHON` to the Python reference interpreter to run the discovery parity test. Without the matching variables the corresponding live or parity tests skip. Read the verbose output before reporting a live result. If changing the Python reference or packaging, run `python -m unittest discover -s tests -v` in a Python 3.12+ environment with the package installed. Verify Compose changes with `docker compose build`.
 
 The private publishing target is `amirmohamadamini/marzgo`. Check the tracked branch and remote before pushing. Keep deployment credentials and real user data out of fixtures. When a milestone changes runnable behavior, update the rewrite plan and indicate what still runs only in the integration harness.

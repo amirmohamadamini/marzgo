@@ -4,12 +4,12 @@ import atexit
 from copy import deepcopy
 import json
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+
+from vless_probe import probe
 
 from fastapi import HTTPException
 from grpc import RpcError
@@ -23,28 +23,6 @@ from app.routes.node import alter_node_xray_config
 origin, api, binary = sys.argv[4:]
 count = 3000
 source = Path("xray.json")
-
-
-def probe(inbound, key):
-    """Send a fresh authenticated VLESS request to the fixture HTTP origin."""
-    path = f"/{uuid4()}"
-    host, port = origin.split(":")
-    header = (b"\0" + UUID(key).bytes + b"\0\1"
-              + int(port).to_bytes(2, "big") + b"\1" + socket.inet_aton(host))
-    request = f"GET {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n".encode()
-    with socket.create_connection(("127.0.0.1", inbound["port"]), timeout=2) as conn:
-        conn.sendall(header + request)
-        with conn.makefile("rb") as stream:
-            assert stream.read(2) == b"\0\0"
-            status = stream.readline()
-            assert status.startswith(b"HTTP/1.") and b" 200 " in status, status
-            headers = bytearray(status)
-            while line := stream.readline():
-                headers.extend(line)
-                if line == b"\r\n":
-                    break
-            assert stream.read(len(path)) == path.encode()
-    return len(request) + len(headers) + len(path)
 
 
 async def exercise():
@@ -83,7 +61,7 @@ async def exercise():
         assert source.read_text() == candidate
         traffic = 0
         for inbound in inbounds:
-            traffic += probe(inbound, key)
+            traffic += probe(origin, inbound, key)
             output = subprocess.check_output([
                 binary, "api", "inboundusercount", f"--server={api}", f'-tag={inbound["tag"]}'
             ], timeout=3)
@@ -104,7 +82,7 @@ async def exercise():
         started = time.monotonic()
         assert await save(candidate) == {}
         elapsed = time.monotonic() - started
-        traffic += probe(inbounds[-1], last_key)
+        traffic += probe(origin, inbounds[-1], last_key)
         print(f"valid config PUT {elapsed:.3f}s; last user verified at "
               f"{time.monotonic() - started:.3f}s", flush=True)
         assert elapsed < 5

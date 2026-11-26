@@ -55,7 +55,7 @@ XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./integration
 
 The test starts its own loopback Xray process and HTTP origin. It populates 5,000 accounts on one inbound, checks the backend's account count, and exchanges traffic using existing Marznude credentials. It checks the exact mutations for an unchanged snapshot, rotation, revocation and reactivation. It also discards one successful add acknowledgement and exercises explicit retry. Each probe uses a fresh connection. Elapsed times begin with decoded targets in memory.
 
-This milestone targets a running VLESS backend with a known inbound inventory. The panel adapter now schedules retries for uncertain operations and finishes accepted updates after cancellation. The managed config fixture now owns the Xray child. Automatic crash recovery and a deployable listener remain open. A fresh backend process needs fresh reconciliation state followed by replay. The Python deployment instructions remain applicable until the Go node passes the panel compatibility gates.
+This milestone targets a running VLESS backend with a known inbound inventory. The panel adapter now schedules retries for uncertain operations and finishes accepted updates after cancellation. The managed config fixture now owns the Xray child. The standalone canary exits on unexpected child death so Compose can restart the node and the panel can replay its snapshot. A fresh backend process needs fresh reconciliation state followed by replay. The Python deployment instructions remain applicable for deployments outside the Go canary profile.
 
 The Xray adapter uses generated management messages from the descriptors already checked into Marznude. To regenerate them, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
 
@@ -65,7 +65,7 @@ On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for th
 
 The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
 
-Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. Production startup, automatic crash recovery, log streaming and deployment packaging are still open.
+Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. The opt-in Go Compose target now provides startup and a listener for the plain VLESS profile. Backend log streaming and wider protocol support remain open.
 
 Run the panel membership fixture from this checkout. Set the three paths to the panel source, an interpreter with its dependencies installed, and the Xray executable:
 
@@ -96,10 +96,17 @@ The Go managed backend accepts JSON source with a fixed set of VLESS inbounds an
 
 A valid replacement must pass Xray's config test, start its management API and restore user access before the source file is replaced. If launch, replay or persistence fails after the old core stops, the backend attempts to restore the old config and users. Open proxy connections can drop on restart. Draining Xray counters before shutdown preserves the observed deltas. Traffic that arrives between the final read and process exit can still escape accounting.
 
-The opt-in integration case runs the upstream config-save route handler, transports, and database locally. It checks source readback, database health and real proxy access independently. The harness supplies the Go listener and inbound inventory. The shipped Compose deployment continues to run Python.
+The opt-in integration case runs the upstream config-save route handler, transports, and database locally. It checks source readback, database health and real proxy access independently. The harness supplies the Go listener and inbound inventory. The default Compose deployment continues to run Python.
 
 An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. A healthy Xray instance also stays in service while a user's desired state is unresolved, since replacing it would require replaying that same unresolved change on both the candidate and rollback generations.
 
 A rejected save can cause the unchanged panel to label the node unhealthy even while the old config is serving traffic. The TLS monitor periodically resyncs. The plaintext monitor waits for a channel-state change. A successful corrected save triggers discovery and synchronization through the existing connection.
 
 With the panel and Xray fixture variables set as above, repeat this gate with `go test -count=1 -v ./integration -run '^TestPanelConfigEdit$'`. It creates 3,000 SQLite users on three inbounds. An invalid outbound tests preflight rejection. An occupied metrics address passes preflight but fails at startup, exercising rollback. The fixture checks all three membership counts, the final snapshot user's traffic, drained traffic totals and recovery of the panel's healthy status after a corrected edit.
+
+
+## Standalone Go canary
+
+Use the [canary guide](README.md#run-one-go-canary) for the separate Go Compose target. `cmd/marzgo` checks the complete source inventory before serving and registers the standard gRPC health service. The Go node requires an existing server keypair and trusted panel certificate in TLS mode. The TLS restart window lets the panel notice a fast restart and send a new snapshot. If Xray dies unexpectedly, the node exits and the Compose restart policy replaces the node. Recovery of in-memory users then depends on a reachable panel. A deliberate config replacement has its own replay and rollback path.
+
+Test the discovery contract with `MARZNODE_PYTHON=/path/to/reference/venv/bin/python go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable. Xray and Marzgo process logs are separate from the panel's backend log-stream RPC, which remains unimplemented.

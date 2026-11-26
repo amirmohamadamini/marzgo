@@ -35,6 +35,20 @@ type Managed struct {
 
 // StartManaged tests and launches the saved source with a private control API.
 func StartManaged(ctx context.Context, binary, configPath, address, algorithm string, flows map[string]string) (*Managed, error) {
+	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, flows)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.Start(ctx); err != nil {
+		_ = m.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// PrepareManaged reads and tests the source without starting an Xray server.
+// The caller must close the result, including after a preflight-only check.
+func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm string, flows map[string]string) (*Managed, error) {
 	path, err := filepath.EvalSymlinks(configPath)
 	if err != nil {
 		return nil, err
@@ -61,14 +75,35 @@ func StartManaged(ctx context.Context, binary, configPath, address, algorithm st
 	}
 	m := &Managed{Client: client, binary: binary, path: path, address: address, source: string(source)}
 	m.runtime, err = m.prepare(ctx, m.source)
-	if err == nil {
-		err = m.launch(ctx, m.runtime)
-	}
 	if err != nil {
 		_ = m.Close()
 		return nil, err
 	}
 	return m, nil
+}
+
+// Start launches the tested source and waits for management API readiness.
+func (m *Managed) Start(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.process != nil {
+		return errors.New("Xray start requires an open, unstarted core")
+	}
+	return m.launch(ctx, m.runtime)
+}
+
+// Wait returns when the core closes or its child exits outside a successful
+// replacement. Restart holds mu across shutdown, launch, replay and rollback.
+func (m *Managed) Wait() {
+	for {
+		m.mu.Lock()
+		running, done := m.running(), m.done
+		m.mu.Unlock()
+		if !running {
+			return
+		}
+		<-done
+	}
 }
 
 func (m *Managed) Running() bool {

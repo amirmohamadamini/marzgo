@@ -22,7 +22,7 @@ import (
 
 // PANEL_ROOT must contain the upstream Marzneshin app; PANEL_PYTHON must have
 // its Python dependencies. Generate credentials with the panel's own code.
-func panelTLS(t *testing.T, python, root, dir string) grpc.ServerOption {
+func generatePanelCertificates(t *testing.T, python, root, dir string) {
 	t.Helper()
 	generate := exec.CommandContext(t.Context(), python, "-c", `
 from app.utils.crypto import generate_certificate
@@ -38,6 +38,11 @@ for key, cert in [("key.pem", "cert.pem"), ("server-key.pem", "server.pem")]:
 	if out, err := generate.CombinedOutput(); err != nil {
 		t.Fatalf("generating test certificates: %v\n%s", err, out)
 	}
+}
+
+func panelTLS(t *testing.T, python, root, dir string) grpc.ServerOption {
+	t.Helper()
+	generatePanelCertificates(t, python, root, dir)
 	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"))
 	if err != nil {
 		t.Fatal(err)

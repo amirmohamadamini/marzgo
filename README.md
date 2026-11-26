@@ -1,8 +1,42 @@
 # Marzgo
 
 Marzgo is a Go port in development, based on [Marznude](https://github.com/amirmohamadamini/marznude) at `27d2952`.
-The Compose file and deployment instructions below still run the Python node.
-See the [Go rewrite plan](GO-REWRITE.md) for current scope and acceptance tests.
+Use `compose.go.yml` for the opt-in Go canary. The default `compose.yml` runs the Python node.
+
+## Run one Go canary
+
+**Choose a node whose entire panel inventory is plain TCP/raw VLESS.** This release accepts JSON with tagged VLESS inbounds, numeric ports, decryption set to `none` and empty static account lists. VLESS transport security must be absent or `none`. Nodes serving REALITY, TLS-wrapped VLESS, WebSocket, VMess, Hysteria2 or sing-box need their existing implementation. This restriction concerns proxy inbounds. The Go management connection to the panel uses mutual TLS by default.
+
+From the Marzgo checkout on the node host:
+
+1. Record the existing container ID, management address/port, authentication algorithm, inbound tags, and volume mounts. Back up the config, node TLS keypair and trusted panel certificate. Keep the old container available for rollback. Discovery can remove hosts and service associations from the panel database if a previously published tag disappears.
+2. Prepare a **separate copy** of the working data directory. The Go Compose file expects `xray_config.json`, `server.key`, `server.cert` and `client.pem` there. Copy the actual server keypair from the old container if it lives under `/app`. Include any assets referenced by the configuration and reproduce any extra mounts. Set `MARZGO_DATA_DIR` to the absolute host path. Match the old `SERVICE_ADDRESS`, `SERVICE_PORT` and `AUTH_GENERATION_ALGORITHM` if they differ from the defaults. For an existing plaintext grpcio connection, explicitly set `INSECURE=true` and retain its network access controls. An explicit Xray API listener in the source must use loopback. If you set `XRAY_API_ADDRESS` as well, both addresses must match.
+3. Build and check the candidate while Python is still serving. These commands use a separate Compose project. The preflight validates the config and certificates without binding the service or proxy ports.
+
+   ```sh
+   export MARZGO_DATA_DIR=/var/lib/marzgo-canary
+   docker compose -p marzgo-canary -f compose.go.yml build &&
+   docker compose -p marzgo-canary -f compose.go.yml run --rm --no-deps marzgo -check
+   ```
+
+4. After preflight succeeds, stop the old container, then start the canary on the same endpoint. Replace `OLD_CONTAINER_ID` with the ID recorded in step 1.
+
+   ```sh
+   docker stop OLD_CONTAINER_ID &&
+   docker compose -p marzgo-canary -f compose.go.yml up -d --no-build
+   docker compose -p marzgo-canary -f compose.go.yml logs --tail=50 marzgo
+   ```
+
+5. Wait for the existing panel entry to turn healthy. Compare its backend and tags with step 1, then make a fresh connection using an existing subscription. In TLS mode allow for the node's 13-second startup window, the next panel poll and user replay. The cutover interrupts active connections.
+
+To roll back, stop the canary before starting the original container. The two processes use the same ports. Edits made to the canary's copied config stay in that copy.
+
+```sh
+docker compose -p marzgo-canary -f compose.go.yml stop marzgo &&
+docker start OLD_CONTAINER_ID
+```
+
+See the [Go rewrite plan](GO-REWRITE.md) for supported panel operations, known limits and integration checks.
 
 ## Marznude reference implementation
 
