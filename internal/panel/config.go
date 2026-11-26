@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"log/slog"
+	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -15,6 +16,7 @@ import (
 type managedBackend interface {
 	Config() string
 	Running() bool
+	StreamLogs(context.Context, bool, func(string) error) error
 	Restart(context.Context, string, func() error) error
 }
 
@@ -66,4 +68,27 @@ func (s *Server) GetBackendStats(_ context.Context, req *wire.Backend) (*wire.Ba
 		return nil, err
 	}
 	return &wire.BackendStats{Running: b.Running()}, nil
+}
+
+func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.MarzService_StreamBackendLogsServer) error {
+	b, err := s.managed(req.GetBackendName())
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(stream.Context())
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer stop()
+	defer cancel()
+	err = b.StreamLogs(ctx, req.GetIncludeBuffer(), func(line string) error {
+		// LogLine is a protobuf string. The Python service rejects invalid
+		// UTF-8 and reports a generic failure without including the raw line.
+		if !utf8.ValidString(line) {
+			return status.Error(codes.Unknown, "Internal Server Error")
+		}
+		return stream.Send(&wire.LogLine{Line: line})
+	})
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	return err
 }

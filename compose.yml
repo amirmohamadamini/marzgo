@@ -4,13 +4,13 @@ services:
     restart: always
     network_mode: host
 
+    env_file: ./compose.backends.env
     environment:
       XRAY_EXECUTABLE_PATH: "/usr/local/bin/xray"
       XRAY_ASSETS_PATH: "/usr/local/lib/xray"
       XRAY_CONFIG_PATH: "/var/lib/marznode/xray_config.json"
       XRAY_RESTART_ON_FAILURE: "true"
       XRAY_RESTART_ON_FAILURE_INTERVAL: "2"
-      HYSTERIA_EXECUTABLE_PATH: "/usr/local/bin/hysteria"
       SSL_CLIENT_CERT_FILE: "/var/lib/marznode/client.pem"
       SSL_KEY_FILE: "./server.key"
       SSL_CERT_FILE: "./server.cert"

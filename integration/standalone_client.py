@@ -1,6 +1,6 @@
 """Keep the upstream monitor connected across two standalone node lifetimes."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 import json
 from pathlib import Path
 import sys
@@ -59,8 +59,52 @@ async def poll_usage():
         await record_user_usages()
 
 
+async def exercise_logs(client, key):
+    async def until(stream, match):
+        async for line in stream:
+            if match(line):
+                return line
+        raise AssertionError("Xray log stream ended")
+
+    def accepted(line):
+        return "accepted" in line and origin in line
+
+    def banner(line):
+        return line.startswith("Xray ")
+
+    async with asyncio.timeout(12), aclosing(client.get_logs("xray", True)) as buffered:
+        await until(buffered, banner)
+        past = await until(buffered, accepted)
+
+        async with aclosing(client.get_logs("xray", False)) as live:
+            def new_access(line):
+                assert not banner(line) and line != past, f"unexpected replay: {line!r}"
+                return accepted(line)
+
+            # Allow the unmodified panel client to open its stream. Each probe
+            # produces a distinct access log (Xray includes the source port).
+            read = asyncio.create_task(until(live, new_access))
+            try:
+                while not read.done():
+                    await asyncio.to_thread(probe, origin, inbound, key)
+                    await asyncio.wait([read], timeout=.1)
+                delivered = read.result()
+                await until(buffered, lambda line: line == delivered)
+            finally:
+                read.cancel()
+                await asyncio.gather(read, return_exceptions=True)
+
+        # Closing one viewer must leave the other subscribed through restart.
+        await client.restart_backend("xray", "", 1)
+        await until(buffered, banner)
+        await asyncio.to_thread(probe, origin, inbound, key)
+        await until(buffered, accepted)
+    print(f"{transport}: replay, live access logs and backend restart verified", flush=True)
+
+
 async def exercise():
     source = {
+        "log": {"access": "", "loglevel": "warning"},
         "inbounds": [inbound],
         "outbounds": [{"protocol": "freedom", "settings": {"finalRules": [
             {"action": "allow", "port": origin.split(":")[1]},
@@ -81,7 +125,13 @@ async def exercise():
     poll = asyncio.create_task(poll_usage())
     try:
         async with running_node() as proc:
+            # Avoid filling the log tail with rejected probes while the TLS
+            # listener is still waiting for the first panel connection.
+            async with asyncio.timeout(45):
+                while not client.synced:
+                    await asyncio.sleep(.05)
             await await_access(proc, first)
+            await exercise_logs(client, first)
             with GetDB() as db:
                 # Only a new monitor snapshot can install this database change.
                 db.add(User(username="second", key=second, services=[db.get(Service, service_id)]))

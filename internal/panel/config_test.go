@@ -16,6 +16,11 @@ import (
 type lifecycleBackend struct {
 	testBackend
 	restart func(context.Context, string, func() error) error
+	logs    func(context.Context, bool, func(string) error) error
+}
+
+func (b *lifecycleBackend) StreamLogs(ctx context.Context, include bool, send func(string) error) error {
+	return b.logs(ctx, include, send)
 }
 
 func (*lifecycleBackend) Config() string { return "{\n}\n" }

@@ -12,17 +12,7 @@ from grpclib.health.service import Health
 from grpclib.server import Server
 
 from marznode import config
-from marznode.backends.hysteria2.hysteria2_backend import HysteriaBackend
 from marznode.backends.xray.xray_backend import XrayBackend
-from marznode.config import (
-    HYSTERIA_EXECUTABLE_PATH,
-    HYSTERIA_CONFIG_PATH,
-    XRAY_CONFIG_PATH,
-    HYSTERIA_ENABLED,
-    XRAY_ENABLED,
-    XRAY_EXECUTABLE_PATH,
-    XRAY_ASSETS_PATH,
-)
 from marznode.service import MarzService
 from marznode.storage import MemoryStorage
 from marznode.utils.ssl import generate_keypair, create_secure_context
@@ -35,6 +25,7 @@ _PANEL_RECONNECT_WINDOW = 13
 
 async def main():
     """start up and run xray and the service"""
+    config.validate_backend_selection()
     started_at = monotonic()
     if config.INSECURE:
         ssl_context = None
@@ -55,18 +46,12 @@ async def main():
         )
 
     storage = MemoryStorage()
-    backends = {}
-    if XRAY_ENABLED:
-        backends["xray"] = XrayBackend(
-            XRAY_EXECUTABLE_PATH,
-            XRAY_ASSETS_PATH,
-            XRAY_CONFIG_PATH,
-            storage,
-        )
-    if HYSTERIA_ENABLED:
-        backends["hysteria2"] = HysteriaBackend(
-            HYSTERIA_EXECUTABLE_PATH, HYSTERIA_CONFIG_PATH, storage
-        )
+    xray = XrayBackend(
+        config.XRAY_EXECUTABLE_PATH,
+        config.XRAY_ASSETS_PATH,
+        config.XRAY_CONFIG_PATH,
+        storage,
+    )
 
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -74,13 +59,10 @@ async def main():
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stopped.set)
             cleanup.callback(loop.remove_signal_handler, sig)
-        for backend in backends.values():
-            if stopped.is_set():
-                return
-            cleanup.push_async_callback(backend.stop)
-            await backend.start()
+        cleanup.push_async_callback(xray.stop)
+        await xray.start()
 
-        service = MarzService(storage, backends)
+        service = MarzService(storage, {"xray": xray})
         cleanup.push_async_callback(service.close)
         server = Server([service, Health()])
         if ssl_context is not None:

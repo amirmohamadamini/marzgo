@@ -5,14 +5,12 @@ services:
       dockerfile: Dockerfile.marzgo
     restart: unless-stopped
     network_mode: host
+    env_file: ./compose.backends.env
     environment:
       SERVICE_ADDRESS: ${SERVICE_ADDRESS:-0.0.0.0}
       INSECURE: ${INSECURE:-false}
       SERVICE_PORT: ${SERVICE_PORT:-53042}
       XRAY_API_ADDRESS: ${XRAY_API_ADDRESS:-}
-      XRAY_ENABLED: ${XRAY_ENABLED:-true}
-      HYSTERIA_ENABLED: ${HYSTERIA_ENABLED:-false}
-      SING_BOX_ENABLED: ${SING_BOX_ENABLED:-false}
       XRAY_CONFIG_PATH: /var/lib/marznode/xray_config.json
       XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
       XRAY_ASSETS_PATH: /usr/local/lib/xray

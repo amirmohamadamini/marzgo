@@ -18,9 +18,17 @@ class ShutdownTest(unittest.IsolatedAsyncioTestCase):
             port = reserved.getsockname()[1]
         root = Path(__file__).resolve().parents[1]
         process = await asyncio.create_subprocess_exec(
-            sys.executable, str(root / "marznode.py"), cwd=root,
+            sys.executable, "-c",
+            "import asyncio\n"
+            "from unittest.mock import AsyncMock, Mock, patch\n"
+            "from marznode.marznode import main\n"
+            "backend = Mock(start=AsyncMock(), stop=AsyncMock(), backend_type='xray', "
+            "version='test', list_inbounds=lambda: [])\n"
+            "with patch('marznode.marznode.XrayBackend', return_value=backend):\n"
+            "    asyncio.run(main())",
+            cwd=root,
             env=dict(os.environ, SERVICE_ADDRESS="127.0.0.1", SERVICE_PORT=str(port),
-                     INSECURE="true", XRAY_ENABLED="false", HYSTERIA_ENABLED="false"),
+                     INSECURE="true"),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         channel = Channel("127.0.0.1", port)

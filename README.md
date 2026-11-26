@@ -1,11 +1,11 @@
 # Marzgo
 
 Marzgo is a Go port in development, based on [Marznude](https://github.com/amirmohamadamini/marznude) at `27d2952`.
-Use `compose.go.yml` for the opt-in Go canary. The default `compose.yml` runs the Python node.
+Both implementations manage Xray only. Use `compose.go.yml` for the opt-in Go canary. The default `compose.yml` runs the Python reference.
 
 ## Run one Go canary
 
-**Choose a node whose entire panel inventory is plain TCP/raw VLESS.** This release accepts JSON with tagged VLESS inbounds, numeric ports, decryption set to `none` and empty static account lists. VLESS transport security must be absent or `none`. Nodes serving REALITY, TLS-wrapped VLESS, WebSocket, VMess, Hysteria2 or sing-box need their existing implementation. This restriction concerns proxy inbounds. The Go management connection to the panel uses mutual TLS by default.
+**Choose a node whose entire panel inventory is plain TCP/raw VLESS.** This release accepts JSON with tagged VLESS inbounds, numeric ports, decryption set to `none` and empty static account lists. VLESS transport security must be absent or `none`. Keep nodes using REALITY, TLS-wrapped VLESS, WebSocket or VMess on an implementation that supports their full inventory. This restriction concerns proxy inbounds. The Go management connection to the panel uses mutual TLS by default.
 
 From the Marzgo checkout on the node host:
 
@@ -38,19 +38,19 @@ docker start OLD_CONTAINER_ID
 
 See the [Go rewrite plan](GO-REWRITE.md) for supported panel operations, known limits and integration checks.
 
-## Marznude reference implementation
+### Viewing Xray logs
 
-A fork of [Marznode](https://github.com/marzneshin/marznode) for use with the Marzneshin panel.
+Open the Xray backend log viewer in the existing panel. With buffering enabled the Go node replays up to 100 recent records and follows new output. With buffering disabled the viewer starts with new output. It follows Xray across a panel-triggered backend restart. Restarting Marzgo clears the history and closes the stream.
 
-- [X] xray-core
-- [X] Hysteria 2
+The viewer reads the managed Xray process's standard output and standard error. Xray writes any access or error logs configured with file paths to those files. Marzgo's own service diagnostics appear in the container logs.
 
-### Migrating a node that runs sing-box
+## Migrating a Hysteria2 or sing-box node
 
-Marzneshin reads the backend and inbound list from the node on connection. On the next sync it deletes missing inbound tags from its database, along with their hosts and service associations. Before upgrading a node that serves sing-box users, move their services to working Xray or Hysteria 2 inbounds, update the subscription hosts, and verify a client can connect through the replacement. Protocols available only on the old backend require updated client settings.
+Before switching either Compose deployment, move services on the old backends to working Xray inbounds, update subscription hosts and credentials as needed, and test a fresh client connection. Marzneshin removes missing inbound tags and their host and service associations during discovery. Keep the old deployment and a backup until the migrated services have been verified. Both runtimes stop before serving the panel if they receive `HYSTERIA_ENABLED=true`, `SING_BOX_ENABLED=true` or `XRAY_ENABLED=false`. Check the old inventory even when these flags are absent.
 
-## Setup Guide for Development
-Python versions older than 3.12 are not supported.
+## Running the Python reference
+
+Use Python 3.12 or newer.
 
 Create a virtual environment
 ```sh
@@ -64,7 +64,7 @@ Install the requirements
 pip install -r requirements.txt
 ```
 
-Set the executable and config paths for each enabled backend in the environment file.
+Set the Xray executable, assets and config paths in the environment file.
 
 ```sh
 cp .env.example .env
@@ -88,17 +88,17 @@ On a full node restart, the panel restores its managed accounts from its databas
 
 In TLS mode the node keeps its control port closed for at least 13 seconds from process initialization. This gives Marzneshin's grpclib monitor, which checks the connection every 10 seconds, time to notice a fast restart and send a fresh snapshot. Backend initialization counts toward the 13 seconds. The next panel poll and the time to apply the snapshot also count toward the total recovery time. A stalled panel monitor or a proxy that still accepts TLS connections can prevent the panel from seeing the disconnect.
 
-In insecure mode Marzneshin's grpcio client watches gRPC connectivity changes, so the node opens its control port as soon as its backends start. If the channel is idle, its next RPC can trigger reconnection. Restarting an individual backend within the running node skips the startup delay in both modes.
+In insecure mode Marzneshin's grpcio client watches gRPC connectivity changes, so the node opens its control port as soon as Xray starts. If the channel is idle, its next RPC can trigger reconnection. Restarting Xray within the running node skips the startup delay in both modes.
 
 ### Checking synchronization
 
 Run `docker compose logs marznode` and look for `Received user snapshot` and `User snapshot applied`. The first line includes the number of users, total inbound memberships, and the age of the node service when it received the snapshot. The second shows elapsed time and Python process CPU seconds for applying it. Xray runs in a separate process. If the first line is missing, check the panel connection before investigating user-load performance.
 
-For an initially empty Xray-only node, the first snapshot can load up to 32 users concurrently. Operations for a single user stay ordered. A newer panel update waits for that snapshot to finish, including any in-flight Xray calls. Mixed-backend nodes keep sequential synchronization.
+For an initially empty node, the first snapshot can load up to 32 users concurrently. Operations for a single user stay ordered. A newer panel update waits for that snapshot to finish, including any in-flight Xray calls.
 
 
 ### Backend configuration and reporting
 
 An empty restart request reuses the saved configuration. When the panel supplies a replacement, the node checks the management API before saving it. Keep writable configuration files inside a mounted directory so the node can replace a file atomically. A read-only or individually bind-mounted file can still be used at startup; saving a new configuration requires a writable, replaceable path.
 
-Inbound tags must be unique on a node. A snapshot containing an unknown tag is rejected before it changes users. If collecting traffic from one backend fails, readings already collected from other backends remain in node memory for the next successful poll. The panel protocol has no per-report acknowledgment, and stopping the node discards pending readings.
+Inbound tags must be unique on a node. A snapshot containing an unknown tag is rejected before it changes users. If the panel disconnects while Xray resets its traffic counters, the Python node lets the read finish and retains collected readings in memory for the next poll. The panel protocol has no per-report acknowledgment, and stopping the node discards pending readings.

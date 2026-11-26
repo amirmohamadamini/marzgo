@@ -1,13 +1,13 @@
 # Marzgo rewrite plan
 
-Marzgo starts from Marznude commit `27d2952`. The production target is a node that the existing Marzneshin panel can manage with the same configuration, credentials, subscriptions, and inbound tags. Keep the inherited Python implementation executable as the reference during the port. Xray and Hysteria2 remain external backend processes. Sing-box is outside the scope of this fork.
+Marzgo starts from Marznude commit `27d2952`. The production target is a node that the existing Marzneshin panel can manage with the same configuration, credentials, subscriptions, and inbound tags. Keep the inherited Python implementation executable as the reference during the port. Xray is the only supported backend and runs as an external process.
 
 | Stage | Deliverable | Evidence needed to advance |
 | --- | --- | --- |
 | 1. Snapshot processing | Port one independently testable part of the full-snapshot path. | Compare accepted inputs, rejected inputs, and resulting state with the Python implementation. Benchmark in isolation before drawing conclusions about the whole node. |
 | 2. Xray reconciliation | Apply full snapshots and streamed user changes to a real Xray process. Preserve account identifiers, credential derivation, inbound order where observable, and confirmed versus uncertain membership. | Cold-load 5,000 users, replay unchanged, rotate a key, remove a quota-limited account, then re-enable it. Verify actual connections, bounded retries and recovery after a lost backend reply. |
 | 3. Panel protocol | Generate Go bindings from the inherited service.proto and implement its eight RPCs. Preserve field numbers, optional-field presence, stream directions and status codes. | Exercise both existing panel transports, TLS client authentication, discovery, logs, backend status, traffic counter collection, and reconnect-triggered full sync using an unchanged panel. |
-| 4. Lifecycle and config | Supervise Xray startup/exit, config validation, rollback, user restoration and shutdown. Add and verify the optional Hysteria2 backend before declaring full fork parity. | Restart immediately with no operator sleep. Test valid and rejected configs, forced backend failure and cancellation during replay. Observe panel deadline, actual proxy readiness, user access and accounting independently. |
+| 4. Lifecycle and config | Supervise Xray startup/exit, config validation, rollback, user restoration and shutdown. | Restart immediately with no operator sleep. Test valid and rejected configs, forced backend failure and cancellation during replay. Observe panel deadline, actual proxy readiness, user access and accounting independently. |
 | 5. Whole-node performance and canary | Build a separately identifiable Go image after parity, then compare it with the pinned Python fork. | Use the same CPU allocation, panel, Xray binary, configs, user workload and host. Record repeated measurements for both node and backend CPU, peak RSS, requests to Xray, wall time to first and last usable account, and traffic deltas. Run one canary with a tested rollback before changing deployment defaults. |
 
 ## Compatibility traps
@@ -20,7 +20,7 @@ Marzgo starts from Marznude commit `27d2952`. The production target is a node th
 
 ## Existing evidence and repeatable comparisons
 
-The panel and node proto files matched byte for byte at the start of this fork. The Python reference suite passed 51 tests. Keep exercising that reference while Go grows. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
+The panel and node proto files matched byte for byte at the start of this fork. The initial Python reference suite passed 51 tests on that baseline. Keep exercising that reference while Go grows. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
 
 The local integration workspace beside this checkout has three useful starting points:
 
@@ -32,7 +32,7 @@ These harnesses live outside the fork. Reproduce the fixtures in the fork or doc
 
 For protocol parity, include the standard gRPC Health service, client-stream half-close, unknown-backend status, destructive stats reads across cancellation, and duplicate or unknown inbound tags. For credential parity, pin vectors for both XXH128 and PLAIN generation. A UUID built from the XXH128 digest must preserve its bytes, including the version and variant bits that UUID constructors sometimes overwrite.
 
-Exercise supported Xray account types (VLESS, VMess, Trojan and Shadowsocks), and verify Hysteria2 authentication and accounting when enabled. Record the serialized snapshot size alongside user count to catch gRPC receive-limit regressions. Include a mutual-TLS test with a missing or untrusted client certificate and a migration test with the actual Compose environment and mounted files.
+Exercise the Python reference's Xray account types (VLESS, VMess, Trojan and Shadowsocks) as the Go profile expands. Record the serialized snapshot size alongside user count to catch gRPC receive-limit regressions. Include a mutual-TLS test with a missing or untrusted client certificate and a migration test with the actual Compose environment and mounted files.
 
 ## Running the first milestone
 
@@ -65,7 +65,7 @@ On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for th
 
 The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
 
-Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. The opt-in Go Compose target now provides startup and a listener for the plain VLESS profile. Backend log streaming and wider protocol support remain open.
+Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. The opt-in Go Compose target now provides startup and a listener for the plain VLESS profile. The managed backend streams Xray logs. Wider inbound protocol support remains open.
 
 Run the panel membership fixture from this checkout. Set the three paths to the panel source, an interpreter with its dependencies installed, and the Xray executable:
 
@@ -109,4 +109,12 @@ With the panel and Xray fixture variables set as above, repeat this gate with `g
 
 Use the [canary guide](README.md#run-one-go-canary) for the separate Go Compose target. `cmd/marzgo` checks the complete source inventory before serving and registers the standard gRPC health service. The Go node requires an existing server keypair and trusted panel certificate in TLS mode. The TLS restart window lets the panel notice a fast restart and send a new snapshot. If Xray dies unexpectedly, the node exits and the Compose restart policy replaces the node. Recovery of in-memory users then depends on a reachable panel. A deliberate config replacement has its own replay and rollback path.
 
-Test the discovery contract with `MARZNODE_PYTHON=/path/to/reference/venv/bin/python go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable. Xray and Marzgo process logs are separate from the panel's backend log-stream RPC, which remains unimplemented.
+Test the discovery contract with `MARZNODE_PYTHON=/path/to/reference/venv/bin/python go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
+
+## Panel backend logs
+
+`StreamBackendLogs` records stdout and stderr from each managed Xray generation. A buffered request gets the most recent 100 records in capture order, then receives live output. A live-only request starts at subscription. Backend replacement preserves the tail and existing subscriptions. Full node restart clears both. Logs that Xray writes directly to a configured file stay in that file.
+
+The Go node retains at most 100 pending live records per viewer. If a viewer falls behind, it misses new records until its queue has room. Lines longer than 65,536 bytes before the newline are discarded so a single line cannot consume unbounded memory. An unknown backend returns `NOT_FOUND`.
+
+With the fixture variables above, run `go test -count=1 -v ./integration -run '^TestStandaloneNode$'`. Both panel clients read a retained startup banner and authenticated access log, receive matching live output, close a viewer, follow a backend restart, and verify fresh proxy access. The same fixture checks recovery after restarting the entire Go node.

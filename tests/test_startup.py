@@ -1,4 +1,5 @@
 import asyncio
+import os
 import unittest
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, Mock, patch
@@ -36,8 +37,7 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(
                 patch.multiple(
                     marznode,
-                    XRAY_ENABLED=False,
-                    HYSTERIA_ENABLED=False,
+                    XrayBackend=Mock(return_value=AsyncMock()),
                     monotonic=Mock(side_effect=[0, initialization_seconds]),
                     create_secure_context=Mock(return_value=object()),
                     Server=Mock(return_value=server),
@@ -68,16 +68,28 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(waits, [13])
         server.start.assert_not_awaited()
 
-    async def test_later_backend_startup_failure_stops_both_backends(self):
-        xray, hysteria = AsyncMock(), AsyncMock()
-        hysteria.start.side_effect = RuntimeError("failed to start Hysteria")
+    async def test_backend_startup_failure_stops_xray(self):
+        xray = AsyncMock()
+        xray.start.side_effect = RuntimeError("failed to start Xray")
         with (
             patch.object(marznode.config, "INSECURE", True),
-            patch.multiple(marznode, XRAY_ENABLED=True, HYSTERIA_ENABLED=True,
-                           XrayBackend=Mock(return_value=xray),
-                           HysteriaBackend=Mock(return_value=hysteria)),
+            patch.object(marznode, "XrayBackend", return_value=xray),
+            self.assertRaisesRegex(RuntimeError, "failed to start"),
         ):
-            with self.assertRaisesRegex(RuntimeError, "failed to start"):
-                await marznode.main()
+            await marznode.main()
         xray.stop.assert_awaited_once()
-        hysteria.stop.assert_awaited_once()
+
+    async def test_incompatible_backend_flags_abort_before_startup(self):
+        for name, value in (
+            ("HYSTERIA_ENABLED", "yes"), ("SING_BOX_ENABLED", "1"), ("XRAY_ENABLED", "false")
+        ):
+            with (
+                self.subTest(name=name),
+                patch.dict(os.environ, {name: value}),
+                patch.object(marznode, "XrayBackend") as backend,
+                patch.object(marznode, "Server") as server,
+                self.assertRaisesRegex(ValueError, name),
+            ):
+                await marznode.main()
+            backend.assert_not_called()
+            server.assert_not_called()

@@ -9,7 +9,6 @@ from grpclib import GRPCError, Status
 from grpclib.client import Channel
 from grpclib.server import Server
 
-from marznode.backends.hysteria2 import hysteria2_backend
 from marznode.backends.xray import xray_backend
 from marznode.models import Inbound, User
 from marznode.service import service_pb2 as pb
@@ -102,7 +101,7 @@ class ServiceContractTest(unittest.IsolatedAsyncioTestCase):
         keep, drop = [
             Inbound(tag=tag, protocol="vless", config={}) for tag in ("keep", "drop")
         ]
-        foreign = Inbound(tag="other", protocol="hysteria2", config={})
+        foreign = Inbound(tag="other", protocol="vmess", config={})
         self.storage.replace_inbounds(other, [foreign])
         self.storage.replace_inbounds(self.backend, [self.inbound, drop, keep])
         user = User(id=1, username="test", key="key")
@@ -120,54 +119,45 @@ class RestartCancellationTest(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_rpc_finishes_restart_and_replay_before_shutdown(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         storage = MemoryStorage()
-        with (
-            patch.object(xray_backend, "XrayCore") as xray_runner,
-            patch.object(hysteria2_backend, "Hysteria") as hysteria_runner,
-        ):
-            xray_path = Path(directory, "xray.json")
-            hysteria_path = Path(directory, "hysteria.yaml")
-            xray = xray_backend.XrayBackend("", directory, str(xray_path), storage)
-            hysteria = hysteria2_backend.HysteriaBackend("", str(hysteria_path), storage)
-        for backend, runner, path, config in (
-            (xray, xray_runner, xray_path, '{"inbounds": []}'),
-            (hysteria, hysteria_runner, hysteria_path, "listen: :443\n"),
-        ):
-            with self.subTest(backend=backend.backend_type):
-                runner.return_value.start = AsyncMock()
-                runner.return_value.stop = AsyncMock()
-                backend._wait_ready = AsyncMock()
-                self.addAsyncCleanup(backend.stop)
-                service = MarzService(storage, {backend.backend_type: backend})
-                self.addAsyncCleanup(service.close)
-                replaying, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        path = Path(directory, "xray.json")
+        config = '{"inbounds": []}'
+        with patch.object(xray_backend, "XrayCore") as runner:
+            backend = xray_backend.XrayBackend("", directory, str(path), storage)
+        runner.return_value.start = AsyncMock()
+        runner.return_value.stop = AsyncMock()
+        backend._wait_ready = AsyncMock()
+        self.addAsyncCleanup(backend.stop)
+        service = MarzService(storage, {backend.backend_type: backend})
+        self.addAsyncCleanup(service.close)
+        replaying, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-                async def restore(restarted_backend):
-                    replaying.set()
-                    await release.wait()
-                    await service._user_sync.restore(restarted_backend)
-                    done.set()
+        async def restore(restarted_backend):
+            replaying.set()
+            await release.wait()
+            await service._user_sync.restore(restarted_backend)
+            done.set()
 
-                backend.configure_user_replay(service._user_sync.lock, restore)
-                request = pb.RestartBackendRequest(
-                    backend_name=backend.backend_type,
-                    config=pb.BackendConfig(configuration=config),
-                )
-                stream = Mock(recv_message=AsyncMock(return_value=request), send_message=AsyncMock())
-                handler = asyncio.create_task(service.RestartBackend(stream))
-                try:
-                    await asyncio.wait_for(replaying.wait(), 1)
-                    handler.cancel()
-                    with self.assertRaises(asyncio.CancelledError):
-                        await handler
-                    closing = asyncio.create_task(service.close())
-                    await asyncio.sleep(0)
-                    self.assertFalse(closing.done())
-                finally:
-                    release.set()
-                await asyncio.wait_for(closing, 1)
-                self.assertTrue(done.is_set())
-                self.assertEqual(path.read_text(), config)
-                stream.send_message.assert_not_awaited()
+        backend.configure_user_replay(service._user_sync.lock, restore)
+        request = pb.RestartBackendRequest(
+            backend_name=backend.backend_type,
+            config=pb.BackendConfig(configuration=config),
+        )
+        stream = Mock(recv_message=AsyncMock(return_value=request), send_message=AsyncMock())
+        handler = asyncio.create_task(service.RestartBackend(stream))
+        try:
+            await asyncio.wait_for(replaying.wait(), 1)
+            handler.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await handler
+            closing = asyncio.create_task(service.close())
+            await asyncio.sleep(0)
+            self.assertFalse(closing.done())
+        finally:
+            release.set()
+        await asyncio.wait_for(closing, 1)
+        self.assertTrue(done.is_set())
+        self.assertEqual(path.read_text(), config)
+        stream.send_message.assert_not_awaited()
 
 
 class UsageTest(unittest.IsolatedAsyncioTestCase):

@@ -8,7 +8,6 @@ from grpclib import GRPCError, Status
 from grpclib.exceptions import StreamTerminatedError
 
 from marznode.backends.abstract_backend import VPNBackend
-from marznode.backends.hysteria2.hysteria2_backend import HysteriaBackend
 from marznode.backends.xray.api.exceptions import (
     EmailExistsError,
     EmailNotFoundError,
@@ -23,7 +22,6 @@ logger = logging.getLogger(__name__)
 TRANSPORT_ERRORS = (OSError, asyncio.TimeoutError, StreamTerminatedError, XConnectionError)
 UNCERTAIN_ERRORS = TRANSPORT_ERRORS + (asyncio.CancelledError,)
 RESTORE_ERRORS = TRANSPORT_ERRORS + (XrayError,)
-REPLAY_BACKENDS = (XrayBackend, HysteriaBackend)
 
 
 @dataclass
@@ -47,7 +45,7 @@ class UserSync:
         self._retry_task: asyncio.Task | None = None
         self._closed = False
         for backend in backends.values():
-            if isinstance(backend, REPLAY_BACKENDS):
+            if isinstance(backend, XrayBackend):
                 backend.configure_user_replay(self.lock, self.restore)
 
     def set_target(self, user: User, tags: list[str]):
@@ -122,7 +120,7 @@ class UserSync:
                     if not retry or error.email != email:
                         raise
         except UNCERTAIN_ERRORS as error:
-            if not isinstance(backend, REPLAY_BACKENDS):
+            if not isinstance(backend, XrayBackend):
                 raise
             self.uncertain.setdefault(user.id, {})[inbound.tag] = (
                 UncertainMembership(backend, user, inbound)

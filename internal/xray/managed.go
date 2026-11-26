@@ -29,7 +29,8 @@ type Managed struct {
 	source                string
 	runtime               []byte
 	process               *exec.Cmd
-	done                  chan struct{}
+	done                  <-chan struct{}
+	logs                  processLogs
 	closed                bool
 	retained              []map[uint32]uint64
 }
@@ -200,12 +201,11 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 	}
 	cmd := exec.Command(m.binary, "run", "-config", "stdin:")
 	cmd.Stdin, cmd.Dir = bytes.NewReader(cfg), filepath.Dir(m.path)
-	if err := cmd.Start(); err != nil {
+	done, err := m.logs.start(cmd)
+	if err != nil {
 		return err
 	}
-	done := make(chan struct{})
 	m.process, m.done = cmd, done
-	go func() { _ = cmd.Wait(); close(done) }()
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -390,5 +390,6 @@ func (m *Managed) Close() error {
 	}
 	m.closed = true
 	m.stop()
+	m.logs.close()
 	return m.Client.Close()
 }

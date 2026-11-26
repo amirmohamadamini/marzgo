@@ -1,6 +1,6 @@
 # Working on Marzgo
 
-Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for completed milestones, integration fixtures and outstanding work. The inherited Python implementation is the behavior reference. The default Compose file launches Python. The opt-in `compose.go.yml` builds the Go canary.
+Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for completed milestones, integration fixtures and outstanding work. Both implementations use Xray as their only backend. The inherited Python implementation is the behavior reference. The default Compose file launches Python. The opt-in `compose.go.yml` builds the Go canary.
 
 ## Code map
 
@@ -10,7 +10,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 | `cmd/marzgo`, `internal/discovery` | Standalone node, config preflight, startup and normalized VLESS inventory. |
 | `internal/panel` | Panel RPCs, transport compatibility, error mapping and response delivery. |
 | `internal/snapshot`, `internal/reconcile` | Validate desired users, track confirmed and uncertain operations, and apply updates in order. |
-| `internal/xray` | Xray management calls, account identity, managed process replacement and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
+| `internal/xray` | Xray management calls, account identity, managed process replacement, bounded stdout/stderr capture and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
 | `integration` | Real Xray traffic, panel client transports, and disposable panel database fixtures. |
 
 ## Contracts to preserve
@@ -19,6 +19,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 - The panel removes missing inbound tags from its database during discovery. Preserve tag identity and host/service associations. Reject invalid snapshots before changing membership.
 - Keep PLAIN and XXH128 credentials compatible with existing clients. Distinguish a confirmed change from a lost backend reply, especially across quota resets, key rotation and backend replay.
 - A config save has a five-second panel deadline that includes the follow-up discovery and full user snapshot. Test the stored source, backend readiness and fresh proxy access after a valid and a rejected edit.
+- `StreamBackendLogs` must replay the requested history and keep delivering live Xray output across backend replacement. A slow or disconnected viewer must allow Xray and other viewers to keep running.
 - A destructive traffic-counter read needs a single owner. Test what happens if two panel polls overlap or a caller disappears after the backend resets its counters.
 - State which layer a measurement covers. A decoded-target benchmark and a panel-to-proxy recovery test answer different questions.
 
