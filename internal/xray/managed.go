@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -352,11 +353,7 @@ func (m *Managed) drain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for id, n := range batch {
-		if n == 0 {
-			delete(batch, id)
-		}
-	}
+	maps.DeleteFunc(batch, func(_ uint32, n uint64) bool { return n == 0 })
 	// Keep separate batches only if a user would overflow the wire total.
 	if len(m.retained) > 0 {
 		last := m.retained[len(m.retained)-1]

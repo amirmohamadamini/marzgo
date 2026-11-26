@@ -3,7 +3,8 @@ package snapshot
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 )
 
 // Target is the identity and ordered inbound tags of a decoded UserData entry.
@@ -34,12 +35,7 @@ func PlanCold(users []Target, knownTags map[string]struct{}) ([]Target, error) {
 		}
 	}
 	if len(missing) > 0 {
-		tags := make(UnknownTagsError, 0, len(missing))
-		for tag := range missing {
-			tags = append(tags, tag)
-		}
-		sort.Strings(tags)
-		return nil, tags
+		return nil, UnknownTagsError(slices.Sorted(maps.Keys(missing)))
 	}
 
 	targets := make([]Target, 0, len(users))

@@ -18,27 +18,27 @@ import marznode.backends.xray.api.proto.app.proxyman.command.command_pb2
 class HandlerServiceBase(abc.ABC):
 
     @abc.abstractmethod
-    async def AddInbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.AddInboundRequest, app.proxyman.command.command_pb2.AddInboundResponse]') -> None:
+    async def AddInbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AddInboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AddInboundResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def RemoveInbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.RemoveInboundRequest, app.proxyman.command.command_pb2.RemoveInboundResponse]') -> None:
+    async def RemoveInbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.RemoveInboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.RemoveInboundResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def AlterInbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.AlterInboundRequest, app.proxyman.command.command_pb2.AlterInboundResponse]') -> None:
+    async def AlterInbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AlterInboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AlterInboundResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def AddOutbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.AddOutboundRequest, app.proxyman.command.command_pb2.AddOutboundResponse]') -> None:
+    async def AddOutbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AddOutboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AddOutboundResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def RemoveOutbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.RemoveOutboundRequest, app.proxyman.command.command_pb2.RemoveOutboundResponse]') -> None:
+    async def RemoveOutbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.RemoveOutboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.RemoveOutboundResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def AlterOutbound(self, stream: 'grpclib.server.Stream[app.proxyman.command.command_pb2.AlterOutboundRequest, app.proxyman.command.command_pb2.AlterOutboundResponse]') -> None:
+    async def AlterOutbound(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AlterOutboundRequest, marznode.backends.xray.api.proto.app.proxyman.command.command_pb2.AlterOutboundResponse]') -> None:
         pass
 
     def __mapping__(self) -> typing.Dict[str, grpclib.const.Handler]:

@@ -15,15 +15,15 @@ import marznode.backends.xray.api.proto.app.stats.command.command_pb2
 class StatsServiceBase(abc.ABC):
 
     @abc.abstractmethod
-    async def GetStats(self, stream: 'grpclib.server.Stream[app.stats.command.command_pb2.GetStatsRequest, app.stats.command.command_pb2.GetStatsResponse]') -> None:
+    async def GetStats(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.stats.command.command_pb2.GetStatsRequest, marznode.backends.xray.api.proto.app.stats.command.command_pb2.GetStatsResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def QueryStats(self, stream: 'grpclib.server.Stream[app.stats.command.command_pb2.QueryStatsRequest, app.stats.command.command_pb2.QueryStatsResponse]') -> None:
+    async def QueryStats(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.stats.command.command_pb2.QueryStatsRequest, marznode.backends.xray.api.proto.app.stats.command.command_pb2.QueryStatsResponse]') -> None:
         pass
 
     @abc.abstractmethod
-    async def GetSysStats(self, stream: 'grpclib.server.Stream[app.stats.command.command_pb2.SysStatsRequest, app.stats.command.command_pb2.SysStatsResponse]') -> None:
+    async def GetSysStats(self, stream: 'grpclib.server.Stream[marznode.backends.xray.api.proto.app.stats.command.command_pb2.SysStatsRequest, marznode.backends.xray.api.proto.app.stats.command.command_pb2.SysStatsResponse]') -> None:
         pass
 
     def __mapping__(self) -> typing.Dict[str, grpclib.const.Handler]:

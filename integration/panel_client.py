@@ -42,10 +42,31 @@ config.set_main_option("script_location", str(panel_root / "app/db/migrations"))
 command.upgrade(config, "head")
 
 
+def fixture_node():
+    return Node(name="fixture", address="127.0.0.1", port=panel_port,
+                connection_backend=transport)
+
+
+async def connect_node(node):
+    cert = types.SimpleNamespace(key="", certificate="")
+    if transport == "grpclib":
+        cert.key = Path("key.pem").read_text()
+        cert.certificate = Path("cert.pem").read_text()
+    await marznode.operations.add_node(node, cert)
+    return marznode.nodes[node.id]
+
+
+async def disconnect_node(client):
+    if client._streaming_task:
+        client._streaming_task.cancel()
+    await marznode.operations.remove_node(client.id)
+    if transport == "grpcio":
+        atexit.unregister(client._close_channel)
+
+
 async def exercise():
     with GetDB() as db:
-        node = Node(name="fixture", address="127.0.0.1", port=panel_port,
-                    connection_backend=transport)
+        node = fixture_node()
         inbound = Inbound(tag="vpn0", config='{"protocol":"vless"}',
                           protocol="vless", node=node)
         host = InboundHost(inbound=inbound, remark="custom", address="saved.example")
@@ -59,13 +80,8 @@ async def exercise():
         db.add(host)
         db.commit()
         node_id, inbound_id, host_id = node.id, inbound.id, host.id
-        cert = types.SimpleNamespace(key="", certificate="")
-        if transport == "grpclib":
-            cert.key = Path("key.pem").read_text()
-            cert.certificate = Path("cert.pem").read_text()
-        await marznode.operations.add_node(node, cert)
+        client = await connect_node(node)
 
-    client = marznode.nodes[node_id]
     lifetime = {"limited": 0, "control": 0}
     limited_before_reset = 0
 
@@ -114,11 +130,7 @@ async def exercise():
             assert limited.lifetime_used_traffic == limited_before_reset
         await record("finish")
     finally:
-        if client._streaming_task:
-            client._streaming_task.cancel()
-        await marznode.operations.remove_node(node_id)
-        if transport == "grpcio":
-            atexit.unregister(client._close_channel)
+        await disconnect_node(client)
 
 
 if __name__ == "__main__":

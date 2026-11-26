@@ -46,6 +46,21 @@ func panelPaths(t *testing.T, scriptName string) (root, python, bin, script stri
 	return absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN"), absolute(scriptName)
 }
 
+func startPanelRPC(t *testing.T, srv *panel.Server, transport, python, root, dir string) (*net.TCPAddr, func()) {
+	t.Helper()
+	var opts []grpc.ServerOption
+	if transport == "grpclib" {
+		opts = append(opts, panelTLS(t, python, root, dir))
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := srv.GRPCServer(opts...)
+	go rpc.Serve(listener)
+	return listener.Addr().(*net.TCPAddr), rpc.Stop
+}
+
 func TestPanelMembership(t *testing.T) {
 	root, python, bin, script := panelPaths(t, "panel_client.py")
 
@@ -72,25 +87,15 @@ func TestPanelMembership(t *testing.T) {
 			defer srv.Close()
 
 			dir := t.TempDir()
-			var opts []grpc.ServerOption
+			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
+			defer stop()
 			if transport == "grpclib" {
-				opts = append(opts, panelTLS(t, python, root, dir))
-			}
-			rpc := srv.GRPCServer(opts...)
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			go rpc.Serve(listener)
-			defer rpc.Stop()
-			if transport == "grpclib" {
-				checkTLSClients(t, listener.Addr().String(), dir)
+				checkTLSClients(t, addr.String(), dir)
 			}
 
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(addr.Port))
 			cmd.Dir = dir
 			var output bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &output, &output

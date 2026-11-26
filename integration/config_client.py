@@ -1,13 +1,11 @@
 """Exercise the upstream config PUT handler on 3,000 database users and three inbounds."""
 import asyncio
-import atexit
 from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
 import sys
 import time
-from types import SimpleNamespace
 
 from vless_probe import probe
 
@@ -16,7 +14,9 @@ from grpc import RpcError
 from grpclib.exceptions import GRPCError
 
 # Reuse the panel imports, migrations and disposable DB setup.
-from panel_client import GetDB, Inbound, Node, NodeStatus, Service, User, marznode, panel_port, transport
+from panel_client import (
+    GetDB, Inbound, Node, NodeStatus, Service, User, connect_node, disconnect_node, fixture_node,
+)
 from app.models.node import BackendConfig
 from app.routes.node import alter_node_xray_config
 
@@ -29,8 +29,7 @@ async def exercise():
     original = source.read_text()
     inbounds = json.loads(original)["inbounds"]
     with GetDB() as db:
-        node = Node(name="fixture", address="127.0.0.1", port=panel_port,
-                    connection_backend=transport)
+        node = fixture_node()
         service = Service(name="local", inbounds=[
             Inbound(tag=i["tag"], config=json.dumps(i), protocol="vless", node=node)
             for i in inbounds
@@ -41,14 +40,8 @@ async def exercise():
             for i in range(1, count + 1)
         ])
         db.commit()
-        certificate = SimpleNamespace(key="", certificate="")
-        if transport == "grpclib":
-            certificate.key = Path("key.pem").read_text()
-            certificate.certificate = Path("cert.pem").read_text()
-        await marznode.operations.add_node(node, certificate)
+        client = await connect_node(node)
         node_id = node.id
-
-    client = marznode.nodes[node_id]
 
     async def save(candidate):
         return await alter_node_xray_config(
@@ -127,11 +120,7 @@ async def exercise():
         assert billed == traffic, (billed, traffic)
         print(f"verified {traffic} bytes across edit and rollback", flush=True)
     finally:
-        if client._streaming_task:
-            client._streaming_task.cancel()
-        await marznode.operations.remove_node(node_id)
-        if transport == "grpcio":
-            atexit.unregister(client._close_channel)
+        await disconnect_node(client)
 
 
 asyncio.run(exercise())

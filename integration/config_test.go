@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
 	"marzgo/internal/panel"
@@ -78,19 +77,9 @@ func TestPanelConfigEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer srv.Close()
-			var opts []grpc.ServerOption
-			if transport == "grpclib" {
-				opts = append(opts, panelTLS(t, python, root, dir))
-			}
-			rpc := srv.GRPCServer(opts...)
-			listener, err := net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			go rpc.Serve(listener)
-			defer rpc.Stop()
-			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), origin.Listener.Addr().String(), api, bin)
+			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
+			defer stop()
+			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(addr.Port), origin.Listener.Addr().String(), api, bin)
 			cmd.Dir = dir
 			var diagnostics bytes.Buffer
 			cmd.Stderr = &diagnostics

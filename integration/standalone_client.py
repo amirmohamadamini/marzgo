@@ -1,16 +1,14 @@
 """Keep the upstream monitor connected across two standalone node lifetimes."""
 import asyncio
-import atexit
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import sys
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 from panel_client import (
-    GetDB, Inbound, Node, NodeStatus, Service, User, marznode, panel_port,
+    GetDB, Inbound, Node, NodeStatus, Service, User, connect_node, disconnect_node, fixture_node,
     record_user_usages, transport,
 )
 from app.config.env import TASKS_RECORD_USER_USAGES_INTERVAL
@@ -71,21 +69,15 @@ async def exercise():
     Path("xray.json").write_text(json.dumps(source))
     first, second = str(uuid4()), str(uuid4())
     with GetDB() as db:
-        node = Node(name="fixture", address="127.0.0.1", port=panel_port,
-                    connection_backend=transport)
+        node = fixture_node()
         service = Service(name="local", inbounds=[Inbound(
             tag="vpn0", protocol="vless", config=json.dumps(inbound), node=node,
         )])
         db.add(User(username="first", key=first, services=[service]))
         db.commit()
         node_id, service_id = node.id, service.id
-        cert = SimpleNamespace(key="", certificate="")
-        if transport == "grpclib":
-            cert.key = Path("key.pem").read_text()
-            cert.certificate = Path("cert.pem").read_text()
-        await marznode.operations.add_node(node, cert)
+        client = await connect_node(node)
 
-    client = marznode.nodes[node_id]
     poll = asyncio.create_task(poll_usage())
     try:
         async with running_node() as proc:
@@ -106,11 +98,7 @@ async def exercise():
     finally:
         poll.cancel()
         await asyncio.gather(poll, return_exceptions=True)
-        if client._streaming_task:
-            client._streaming_task.cancel()
-        await marznode.operations.remove_node(node_id)
-        if transport == "grpcio":
-            atexit.unregister(client._close_channel)
+        await disconnect_node(client)
 
 
 asyncio.run(exercise())
