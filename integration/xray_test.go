@@ -27,6 +27,13 @@ import (
 	"marzgo/internal/xray"
 )
 
+// Independent vectors from Python's xxhash.xxh128(key.encode()).digest()
+// for keys ending in 000000000001 and 000000001388 respectively.
+const (
+	controlCredential = "44a38f95fce7c761333dcae11b1c7529"
+	limitedCredential = "328eb2e7efa0cf72a4fd145f6b1bc8c6"
+)
+
 type measuredBackend struct {
 	*xray.Client
 	adds, removes int
@@ -58,7 +65,7 @@ func TestLiveXray(t *testing.T) {
 	}))
 	defer origin.Close()
 	target := origin.Listener.Addr().(*net.TCPAddr)
-	api, inbound := startXray(t, bin, target.Port)
+	api, inbound, _ := startXray(t, bin, target.Port)
 	client, err := xray.New(api, "xxh128", map[string]string{"vpn0": ""})
 	if err != nil {
 		t.Fatal(err)
@@ -94,18 +101,11 @@ func TestLiveXray(t *testing.T) {
 	}
 	checkCount := func(want int) {
 		t.Helper()
-		out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+api, "-tag=vpn0").CombinedOutput()
-		if err != nil {
-			t.Fatalf("Xray user count: %v, %s", err, out)
-		}
-		var result struct{ Count int }
-		if err := json.Unmarshal(out, &result); err != nil || result.Count != want {
-			t.Fatalf("Xray user count: %s (error %v); want %d", out, err, want)
+		if got := xrayUserCount(t, ctx, bin, api); got != want {
+			t.Fatalf("Xray user count: got %d; want %d", got, want)
 		}
 	}
 	// Hex bytes from Python's xxhash.xxh128(key.encode()).digest(), independent of the adapter.
-	const control = "44a38f95fce7c761333dcae11b1c7529"
-	const original = "328eb2e7efa0cf72a4fd145f6b1bc8c6"
 	const rotated = "71c0a803f388ea91c6d902ebfd7d2f3e"
 	probe := func(credential string, allowed bool) {
 		t.Helper()
@@ -114,21 +114,21 @@ func TestLiveXray(t *testing.T) {
 
 	measure("cold", n, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
 	checkCount(n)
-	probe(control, true)
-	probe(original, true)
+	probe(controlCredential, true)
+	probe(limitedCredential, true)
 	measure("unchanged", 0, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
 
 	account := users[n-1]
 	account.Key = "00000000-0000-0000-0000-000000001389"
 	measure("rotate", 1, 1, nil, func() error { return r.Update(ctx, account) })
-	probe(original, false)
+	probe(limitedCredential, false)
 	probe(rotated, true)
 
 	disabled := account
 	disabled.Tags = nil
 	measure("revoke", 0, 1, nil, func() error { return r.Update(ctx, disabled) })
 	probe(rotated, false)
-	probe(control, true)
+	probe(controlCredential, true)
 	checkCount(n - 1)
 	measure("reenable", 1, 0, nil, func() error { return r.Update(ctx, account) })
 	probe(rotated, true)
@@ -137,14 +137,30 @@ func TestLiveXray(t *testing.T) {
 	backend.dropNextAdd = true
 	measure("lost-add-reply", 1, 1, reconcile.ErrUncertain, func() error { return r.Update(ctx, users[n-1]) })
 	probe(rotated, false)
-	probe(original, true)
+	probe(limitedCredential, true)
 	measure("retry", 2, 1, nil, func() error { return r.Retry(ctx) })
 	measure("recovered-replay", 0, 0, nil, func() error { return r.ApplySnapshot(ctx, users) })
 	checkCount(n)
-	probe(original, true)
+	probe(limitedCredential, true)
 }
 
-func startXray(t *testing.T, bin string, targetPort int) (api, inbound string) {
+func xrayUserCount(t *testing.T, ctx context.Context, bin, api string) int {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+api, "-tag=vpn0").Output()
+	if err != nil {
+		if e, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("Xray user count: %v, %s", err, e.Stderr)
+		}
+		t.Fatal(err)
+	}
+	var result struct{ Count int }
+	if err := json.Unmarshal(out, &result); err != nil {
+		t.Fatalf("invalid Xray user count: %q (%v)", out, err)
+	}
+	return result.Count
+}
+
+func startXray(t *testing.T, bin string, targetPort int) (api, inbound, inboundConfig string) {
 	t.Helper()
 	// Reserve distinct ports until both are selected.
 	listeners := make([]net.Listener, 0, 2)
@@ -156,12 +172,13 @@ func startXray(t *testing.T, bin string, targetPort int) (api, inbound string) {
 		listeners = append(listeners, l)
 	}
 	api, inbound = listeners[0].Addr().String(), listeners[1].Addr().String()
+	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, listeners[1].Addr().(*net.TCPAddr).Port)
 	config := fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
 		"api":{"tag":"api","listen":%q,"services":["HandlerService"]},
-		"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}],
+		"inbounds":[%s],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}]
-	}`, api, listeners[1].Addr().(*net.TCPAddr).Port, targetPort)
+	}`, api, inboundConfig, targetPort)
 	for _, l := range listeners {
 		l.Close()
 	}
@@ -186,12 +203,12 @@ func startXray(t *testing.T, bin string, targetPort int) (api, inbound string) {
 		c, err := net.DialTimeout("tcp", api, 100*time.Millisecond)
 		if err == nil {
 			c.Close()
-			return api, inbound
+			return api, inbound, inboundConfig
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("Xray API did not start")
-	return "", ""
+	return "", "", ""
 }
 
 // Each probe opens a fresh VLESS TCP connection and requests a unique path from the local HTTP origin.

@@ -1,0 +1,177 @@
+// Package panel serves the inherited MarzService protocol.
+package panel
+
+//go:generate protoc -I../.. --go_out=../.. --go_opt=module=marzgo --go_opt=Mmarznode/service/service.proto=marzgo/internal/panel/wire --go-grpc_out=../.. --go-grpc_opt=module=marzgo --go-grpc_opt=Mmarznode/service/service.proto=marzgo/internal/panel/wire ../../marznode/service/service.proto
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strconv"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"marzgo/internal/panel/wire"
+	"marzgo/internal/reconcile"
+	"marzgo/internal/snapshot"
+)
+
+// Server serves an inventory for the lifetime of its running backend.
+type Server struct {
+	wire.UnimplementedMarzServiceServer
+	inventory *wire.BackendsResponse
+	users     *reconcile.Reconciler
+	cancel    context.CancelFunc
+	done      chan struct{}
+}
+
+// New uses the same explicit inventory for discovery and user validation.
+func New(backend reconcile.Backend, inventory []*wire.Backend) (*Server, error) {
+	if backend == nil || len(inventory) == 0 {
+		return nil, errors.New("panel requires a backend and its inventory")
+	}
+	names := make(map[string]bool, len(inventory))
+	tags := make(map[string]struct{})
+	for _, item := range inventory {
+		name := item.GetName()
+		if name == "" || names[name] {
+			return nil, fmt.Errorf("empty or duplicate backend name %q", name)
+		}
+		names[name] = true
+		for _, inbound := range item.Inbounds {
+			tag := inbound.GetTag()
+			if _, exists := tags[tag]; tag == "" || exists {
+				return nil, fmt.Errorf("empty or duplicate inbound tag %q", tag)
+			}
+			// The panel indexes the exact, case-sensitive "protocol" key
+			// when it creates or updates the tag in its database.
+			var fields map[string]json.RawMessage
+			var protocol string
+			if json.Unmarshal([]byte(inbound.GetConfig()), &fields) != nil ||
+				json.Unmarshal(fields["protocol"], &protocol) != nil || protocol == "" {
+				return nil, fmt.Errorf("inbound %q requires a JSON config with a protocol", tag)
+			}
+			tags[tag] = struct{}{}
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{
+		inventory: proto.CloneOf(&wire.BackendsResponse{Backends: inventory}),
+		users:     reconcile.New(backend, tags),
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+	go func() {
+		defer close(s.done)
+		s.users.RunRetries(ctx)
+	}()
+	return s, nil
+}
+
+// Close stops and joins the background retry worker after serving RPCs.
+func (s *Server) Close() {
+	s.cancel()
+	<-s.done
+}
+
+func (s *Server) FetchBackends(context.Context, *wire.Empty) (*wire.BackendsResponse, error) {
+	return proto.CloneOf(s.inventory), nil
+}
+
+// target preserves the proto3 defaults, including the default User when absent.
+func target(data *wire.UserData) snapshot.Target {
+	u := data.GetUser()
+	t := snapshot.Target{ID: u.GetId(), Username: u.GetUsername(), Key: u.GetKey(), Tags: make([]string, len(data.GetInbounds()))}
+	for i, inbound := range data.GetInbounds() {
+		t.Tags[i] = inbound.GetTag()
+	}
+	return t
+}
+
+func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
+	ctx := stream.Context()
+	for {
+		data, err := stream.Recv()
+		if err == io.EOF {
+			return stream.SendAndClose(&wire.Empty{})
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.users.Update(ctx, target(data)); err != nil {
+			// The Python stream keeps accepting updates after a lost backend
+			// reply. The retry worker repairs the user's latest intent.
+			if ctx.Err() == nil && reconcile.IsUncertain(err) {
+				continue
+			}
+			return panelError(ctx, err)
+		}
+	}
+}
+
+func (s *Server) RepopulateUsers(ctx context.Context, data *wire.UsersData) (*wire.Empty, error) {
+	users := make([]snapshot.Target, len(data.GetUsersData()))
+	for i, user := range data.GetUsersData() {
+		users[i] = target(user)
+	}
+	if err := s.users.ApplySnapshot(ctx, users); err != nil {
+		return nil, panelError(ctx, err)
+	}
+	return &wire.Empty{}, nil
+}
+
+func panelError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	var tags snapshot.UnknownTagsError
+	if errors.As(err, &tags) {
+		quoted := make([]string, len(tags))
+		for i, tag := range tags {
+			quoted[i] = quoteTag(tag)
+		}
+		return status.Errorf(codes.InvalidArgument, "Unknown inbound tags: [%s]", strings.Join(quoted, ", "))
+	}
+	slog.Warn("Panel user reconciliation failed", "error", err)
+	// grpclib masks exceptions from membership operations at the RPC boundary.
+	return status.Error(codes.Unknown, "Internal Server Error")
+}
+
+// quoteTag matches Python repr for the sorted tag list in validation errors.
+func quoteTag(tag string) string {
+	quote := '\''
+	if strings.ContainsRune(tag, '\'') && !strings.ContainsRune(tag, '"') {
+		quote = '"'
+	}
+	var b strings.Builder
+	b.WriteRune(quote)
+	for _, r := range tag {
+		switch {
+		case r == quote || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case strconv.IsPrint(r):
+			b.WriteRune(r)
+		case r <= 0xff:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r <= 0xffff:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		}
+	}
+	b.WriteRune(quote)
+	return b.String()
+}

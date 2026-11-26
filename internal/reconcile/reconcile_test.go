@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"marzgo/internal/snapshot"
 )
@@ -317,4 +319,40 @@ func TestPermanentRejectionAfterDuplicateRepairForgetsRemovedAccount(t *testing.
 	requireCalls(t, b, "add 5.anna one", "add 5.anna one", "remove 5.anna one", "add 5.anna one")
 	requireOK(t, r.ApplySnapshot(ctx, nil))
 	requireCalls(t, b)
+}
+
+func TestCanceledSnapshotWorkerFinishesRemainingRevocations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, b, u := fixture()
+		added := []snapshot.Target{u, {ID: 6, Username: "another", Tags: []string{"one"}}}
+		requireOK(t, r.ApplySnapshot(context.Background(), added))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		b.after = func(string, string) error {
+			b.after = nil
+			cancel()
+			return ctx.Err()
+		}
+		if err := r.ApplySnapshot(ctx, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled snapshot returned %v", err)
+		}
+		if _, ok := b.accounts[account{"one", "another", 6}]; !ok {
+			t.Fatal("second user's removal should still be pending")
+		}
+		worker, stop := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.RunRetries(worker)
+		}()
+		defer func() { stop(); <-done }()
+
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(b.accounts) != 0 || len(r.users) != 0 {
+			t.Fatalf("accounts remaining after retry: %v", b.accounts)
+		}
+	})
 }

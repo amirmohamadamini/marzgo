@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"marzgo/internal/snapshot"
 )
@@ -37,20 +39,24 @@ type userState struct {
 }
 
 type Reconciler struct {
-	backend Backend
-	known   map[string]struct{}
-	gate    chan struct{}
-	users   map[uint32]*userState
+	backend  Backend
+	known    map[string]struct{}
+	gate     chan struct{}
+	users    map[uint32]*userState
+	deferred map[uint32]struct{}
+	wake     chan struct{}
 }
 
 // New starts with no dynamically installed accounts. A reconciler belongs to
 // the lifetime of its backend process.
 func New(backend Backend, knownTags map[string]struct{}) *Reconciler {
 	return &Reconciler{
-		backend: backend,
-		known:   maps.Clone(knownTags),
-		gate:    make(chan struct{}, 1),
-		users:   make(map[uint32]*userState),
+		backend:  backend,
+		known:    maps.Clone(knownTags),
+		gate:     make(chan struct{}, 1),
+		users:    make(map[uint32]*userState),
+		deferred: make(map[uint32]struct{}),
+		wake:     make(chan struct{}, 1),
 	}
 }
 
@@ -143,17 +149,73 @@ func (r *Reconciler) Retry(ctx context.Context) error {
 	return r.apply(ctx, ids)
 }
 
+// RunRetries services uncertain backend mutations until ctx is canceled.
+// Run one worker per backend lifetime. Every pass reads the latest intent
+// under the same lock as panel updates, including revocations and rotations.
+func (r *Reconciler) RunRetries(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.wake:
+		}
+		for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			if r.lock(ctx) != nil {
+				return
+			}
+			err := r.apply(ctx, slices.Sorted(maps.Keys(r.deferred)))
+			pending := len(r.deferred) > 0
+			// This pass accounted for every wake sent before releasing the lock.
+			select {
+			case <-r.wake:
+			default:
+			}
+			r.unlock()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("Backend membership retry failed", "error", err)
+			}
+			if !pending {
+				break
+			}
+		}
+	}
+}
+
+func (r *Reconciler) deferUser(id uint32) {
+	r.deferred[id] = struct{}{}
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (r *Reconciler) apply(ctx context.Context, ids []uint32) error {
 	var firstErr error
-	for _, id := range ids {
+	for i, id := range ids {
 		if err := ctx.Err(); err != nil {
+			// The entire snapshot's intent was published before applying it.
+			// Finish unattempted changes, including revocations, after cancellation.
+			for _, pending := range ids[i:] {
+				if r.users[pending].dirty {
+					r.deferUser(pending)
+				}
+			}
 			return err
 		}
 		state := r.users[id]
+		delete(r.deferred, id)
 		if !state.dirty {
 			continue
 		}
 		if err := r.applyUser(ctx, state); err != nil {
+			if IsUncertain(err) {
+				r.deferUser(id)
+			}
 			if firstErr == nil {
 				firstErr = fmt.Errorf("user %d: %w", id, err)
 			}
@@ -167,7 +229,8 @@ func (r *Reconciler) apply(ctx context.Context, ids []uint32) error {
 	return firstErr
 }
 
-func uncertain(err error) bool {
+// IsUncertain reports a backend call whose outcome needs reconciliation.
+func IsUncertain(err error) bool {
 	return errors.Is(err, ErrUncertain) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
@@ -179,7 +242,7 @@ func (r *Reconciler) remove(ctx context.Context, state *userState, i int) error 
 	m := &state.members[i]
 	err := r.backend.Remove(ctx, m.user, m.tag)
 	if err != nil && !(m.uncertain && errors.Is(err, ErrNotFound)) {
-		if uncertain(err) {
+		if IsUncertain(err) {
 			m.uncertain = true
 		}
 		return fmt.Errorf("remove from %q: %w", m.tag, err)
@@ -223,7 +286,7 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 			}
 			err = r.backend.Add(ctx, want, tag)
 		}
-		if err != nil && !uncertain(err) {
+		if err != nil && !IsUncertain(err) {
 			return fmt.Errorf("add to %q: %w", tag, err)
 		}
 		m := membership{tag: tag, user: want, uncertain: err != nil}

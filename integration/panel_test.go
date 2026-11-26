@@ -1,0 +1,155 @@
+package integration
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+
+	"marzgo/internal/panel"
+	"marzgo/internal/panel/wire"
+	"marzgo/internal/xray"
+)
+
+func TestPanelMembership(t *testing.T) {
+	if os.Getenv("PANEL_ROOT") == "" {
+		t.Skip("set PANEL_ROOT, PANEL_PYTHON and XRAY_BIN to run the upstream panel integration")
+	}
+	absolute := func(path string) string {
+		t.Helper()
+		p, err := filepath.Abs(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	resolve := func(key string) string {
+		t.Helper()
+		path, err := exec.LookPath(os.Getenv(key))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return absolute(path)
+	}
+	root, python, bin := absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN")
+	script := absolute("panel_client.py")
+
+	for _, transport := range []string{"grpcio", "grpclib"} {
+		t.Run(transport, func(t *testing.T) {
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, "marzgo "+r.URL.Path)
+			}))
+			defer origin.Close()
+			port := origin.Listener.Addr().(*net.TCPAddr).Port
+			api, inbound, config := startXray(t, bin, port)
+			client, err := xray.New(api, "xxh128", map[string]string{"vpn0": ""})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			srv, err := panel.New(client, []*wire.Backend{{
+				Name: "xray", Type: proto.String("xray"), Version: proto.String("fixture"),
+				Inbounds: []*wire.Inbound{{Tag: "vpn0", Config: &config}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close()
+
+			dir := t.TempDir()
+			var opts []grpc.ServerOption
+			if transport == "grpclib" {
+				opts = append(opts, panelTLS(t, python, root, dir))
+			}
+			rpc := grpc.NewServer(opts...)
+			wire.RegisterMarzServiceServer(rpc, srv)
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			go rpc.Serve(listener)
+			defer rpc.Stop()
+			if transport == "grpclib" {
+				checkTLSClients(t, listener.Addr().String(), dir)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
+			cmd.Dir = dir
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			commands, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			var panelErr error
+			go func() {
+				panelErr = cmd.Wait()
+				close(done)
+			}()
+			defer func() {
+				commands.Close()
+				cancel()
+				<-done
+				if t.Failed() {
+					t.Log(output.String())
+				}
+			}()
+
+			step := func(name string) {
+				t.Helper()
+				if _, err := fmt.Fprintln(commands, name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Both panel transports enqueue stream writes asynchronously. Observe
+			// the Xray membership count before testing the actual credentials.
+			probe := func(want int, permitted bool) {
+				t.Helper()
+				for deadline := time.Now().Add(20 * time.Second); ; {
+					select {
+					case <-done:
+						t.Fatalf("panel exited before Xray reached %d users: %v", want, panelErr)
+					default:
+					}
+					if xrayUserCount(t, ctx, bin, api) == want {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("Xray did not reach %d users", want)
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				checkVLESS(t, inbound, port, limitedCredential, permitted)
+				checkVLESS(t, inbound, port, controlCredential, true)
+			}
+			probe(2, true)
+			step("revoke")
+			probe(1, false)
+			step("reactivate")
+			probe(2, true)
+			step("finish")
+			<-done
+			if panelErr != nil {
+				t.Fatal(panelErr)
+			}
+		})
+	}
+}
