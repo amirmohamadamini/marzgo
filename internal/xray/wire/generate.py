@@ -1,4 +1,4 @@
-"""Generate membership messages from the checked-in Xray protobuf descriptors.
+"""Generate management messages from the checked-in Xray protobuf descriptors.
 
 Run from any directory with Python protobuf, protoc and protoc-gen-go on PATH.
 Regenerate with the protoc-gen-go version pinned in go.mod and compare the diff.
@@ -6,6 +6,7 @@ Regenerate with the protoc-gen-go version pinned in go.mod and compare the diff.
 
 import ast
 import pathlib
+import shutil
 import subprocess
 import tempfile
 
@@ -21,6 +22,7 @@ subset = {
     "app/proxyman/command/command": (
         "AddUserOperation", "RemoveUserOperation", "AlterInboundRequest", "AlterInboundResponse"
     ),
+    "app/stats/command/command": ("Stat", "QueryStatsRequest", "QueryStatsResponse"),
 }
 
 descriptors = FileDescriptorSet()
@@ -40,5 +42,10 @@ for path, names in subset.items():
 with tempfile.TemporaryDirectory() as tmp:
     schema = pathlib.Path(tmp) / "xray.pb"
     schema.write_bytes(descriptors.SerializeToString())
-    subprocess.run(["protoc", f"--descriptor_set_in={schema}", f"--go_out={root}",
-                    "--go_opt=module=marzgo", *(f.name for f in descriptors.file)], check=True)
+    subprocess.run(["protoc", f"--descriptor_set_in={schema}", f"--go_out={tmp}",
+                    "--go_opt=paths=source_relative", *(f.name for f in descriptors.file)], check=True)
+    for file in descriptors.file:
+        generated = (pathlib.Path(tmp) / file.name).with_suffix(".pb.go")
+        # Both Xray services call their source file command.proto.
+        name = "stats.pb.go" if file.package == "xray.app.stats.command" else generated.name
+        shutil.copyfile(generated, here / name)

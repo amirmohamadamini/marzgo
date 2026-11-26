@@ -35,6 +35,8 @@ func (b *testBackend) Add(_ context.Context, u snapshot.Target, _ string) error 
 
 func (*testBackend) Remove(context.Context, snapshot.Target, string) error { return nil }
 
+func (*testBackend) Usage(context.Context) (map[uint32]uint64, error) { return nil, nil }
+
 func inventory() []*wire.Backend {
 	return []*wire.Backend{{
 		Name: "xray", Type: proto.String("xray"), Version: proto.String(""),

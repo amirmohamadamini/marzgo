@@ -72,8 +72,7 @@ func TestPanelMembership(t *testing.T) {
 			if transport == "grpclib" {
 				opts = append(opts, panelTLS(t, python, root, dir))
 			}
-			rpc := grpc.NewServer(opts...)
-			wire.RegisterMarzServiceServer(rpc, srv)
+			rpc := srv.GRPCServer(opts...)
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -113,15 +112,16 @@ func TestPanelMembership(t *testing.T) {
 				}
 			}()
 
-			step := func(name string) {
+			step := func(name string, limited, control int) {
 				t.Helper()
-				if _, err := fmt.Fprintln(commands, name); err != nil {
+				if _, err := fmt.Fprintln(commands, name, limited, control); err != nil {
 					t.Fatal(err)
 				}
+				t.Logf("%s traffic: limited=%d control=%d bytes", name, limited, control)
 			}
 			// Both panel transports enqueue stream writes asynchronously. Observe
 			// the Xray membership count before testing the actual credentials.
-			probe := func(want int, permitted bool) {
+			waitCount := func(want int) {
 				t.Helper()
 				for deadline := time.Now().Add(20 * time.Second); ; {
 					select {
@@ -137,15 +137,18 @@ func TestPanelMembership(t *testing.T) {
 					}
 					time.Sleep(50 * time.Millisecond)
 				}
-				checkVLESS(t, inbound, port, limitedCredential, permitted)
-				checkVLESS(t, inbound, port, controlCredential, true)
 			}
-			probe(2, true)
-			step("revoke")
-			probe(1, false)
-			step("reactivate")
-			probe(2, true)
-			step("finish")
+			probe := func(credential string, allowed bool) int {
+				t.Helper()
+				return checkVLESS(t, inbound, port, credential, allowed)
+			}
+			waitCount(2)
+			limited := probe(limitedCredential, true) + probe(limitedCredential, true)
+			step("review", limited, probe(controlCredential, true))
+			waitCount(1)
+			step("reset", probe(limitedCredential, false), probe(controlCredential, true))
+			waitCount(2)
+			step("finish", probe(limitedCredential, true), probe(controlCredential, true))
 			<-done
 			if panelErr != nil {
 				t.Fatal(panelErr)

@@ -175,7 +175,9 @@ func startXray(t *testing.T, bin string, targetPort int) (api, inbound, inboundC
 	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, listeners[1].Addr().(*net.TCPAddr).Port)
 	config := fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
-		"api":{"tag":"api","listen":%q,"services":["HandlerService"]},
+		"api":{"tag":"api","listen":%q,"services":["HandlerService","StatsService"]},
+		"stats":{},
+		"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}}},
 		"inbounds":[%s],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}]
 	}`, api, inboundConfig, targetPort)
@@ -212,7 +214,7 @@ func startXray(t *testing.T, bin string, targetPort int) (api, inbound, inboundC
 }
 
 // Each probe opens a fresh VLESS TCP connection and requests a unique path from the local HTTP origin.
-func checkVLESS(t *testing.T, inbound string, port int, credential string, allowed bool) {
+func checkVLESS(t *testing.T, inbound string, port int, credential string, allowed bool) int {
 	t.Helper()
 	id, err := hex.DecodeString(credential)
 	if err != nil || len(id) != 16 {
@@ -240,9 +242,11 @@ func checkVLESS(t *testing.T, inbound string, port int, credential string, allow
 		if len(data) != 0 || (err != nil && !errors.Is(err, syscall.ECONNRESET)) {
 			t.Fatalf("revoked credential: expected EOF/reset without a VLESS response, received %d bytes, error %v", len(data), err)
 		}
-		return
+		return 0
 	}
 	if err != nil || !bytes.HasPrefix(data, []byte("\x00\x00HTTP/1.")) || !bytes.HasSuffix(data, []byte("marzgo "+path)) {
 		t.Fatalf("expected authenticated response from local origin, received %q, error %v", data, err)
 	}
+	// Xray counts the proxied HTTP bytes, excluding VLESS framing.
+	return len(request) + len(data) - 2
 }

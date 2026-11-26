@@ -27,12 +27,21 @@ type Server struct {
 	wire.UnimplementedMarzServiceServer
 	inventory *wire.BackendsResponse
 	users     *reconcile.Reconciler
+	backend   Backend
+	ctx       context.Context
+	usageGate chan struct{}
+	pending   *wire.UsersStats // protected by usageGate through the response write
 	cancel    context.CancelFunc
 	done      chan struct{}
 }
 
+type Backend interface {
+	reconcile.Backend
+	Usage(context.Context) (map[uint32]uint64, error)
+}
+
 // New uses the same explicit inventory for discovery and user validation.
-func New(backend reconcile.Backend, inventory []*wire.Backend) (*Server, error) {
+func New(backend Backend, inventory []*wire.Backend) (*Server, error) {
 	if backend == nil || len(inventory) == 0 {
 		return nil, errors.New("panel requires a backend and its inventory")
 	}
@@ -64,6 +73,9 @@ func New(backend reconcile.Backend, inventory []*wire.Backend) (*Server, error) 
 	s := &Server{
 		inventory: proto.CloneOf(&wire.BackendsResponse{Backends: inventory}),
 		users:     reconcile.New(backend, tags),
+		backend:   backend,
+		ctx:       ctx,
+		usageGate: make(chan struct{}, 1),
 		cancel:    cancel,
 		done:      make(chan struct{}),
 	}

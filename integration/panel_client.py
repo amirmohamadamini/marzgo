@@ -1,7 +1,8 @@
-"""Drive the upstream panel monitor and update queue against a disposable SQLite database."""
+"""Drive the upstream panel monitor, accounting and quota jobs against disposable SQLite."""
 import asyncio
 import atexit
 import ctypes
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -27,21 +28,18 @@ except ImportError:
 db_path = Path.cwd() / "panel.sqlite"
 assert not db_path.exists(), "run in a new temporary directory"
 os.environ["SQLALCHEMY_DATABASE_URL"] = f"sqlite:///{db_path}"
+os.environ.update(TELEGRAM_API_TOKEN="", WEBHOOK_ADDRESS="")
 from app import marznode
-from app.db import GetDB, crud
+from app.db import GetDB
 from app.db.base import engine
-from app.db.models import Backend, Inbound, InboundHost, Node, Service, User
+from app.db.models import Backend, Inbound, InboundHost, Node, NodeUsage, Service, User
 from app.models.node import NodeStatus
+from app.tasks import record_user_usages, reset_user_data_usage, review_users
 
 assert Path(engine.url.database) == db_path
 config = Config(str(panel_root / "alembic.ini"))
 config.set_main_option("script_location", str(panel_root / "app/db/migrations"))
 command.upgrade(config, "head")
-
-
-async def wait_for_step(step):
-    received = await asyncio.to_thread(input)
-    assert received == step, (received, step)
 
 
 async def exercise():
@@ -52,10 +50,12 @@ async def exercise():
                           protocol="vless", node=node)
         host = InboundHost(inbound=inbound, remark="custom", address="saved.example")
         service = Service(name="local", inbounds=[inbound])
-        for name, key in [("control", 1), ("limited", 5000)]:
-            user = User(username=name, key=f"00000000-0000-0000-0000-{key:012x}",
-                        data_limit=100, services=[service])
-            db.add(user)
+        control = User(username="control", key="00000000-0000-0000-0000-000000000001",
+                       services=[service])
+        limited = User(username="limited", key="00000000-0000-0000-0000-000000001388",
+                       services=[service], data_limit=300, data_limit_reset_strategy="day",
+                       created_at=datetime.utcnow() - timedelta(days=2))
+        db.add_all([control, limited])
         db.add(host)
         db.commit()
         node_id, inbound_id, host_id = node.id, inbound.id, host.id
@@ -66,6 +66,27 @@ async def exercise():
         await marznode.operations.add_node(node, cert)
 
     client = marznode.nodes[node_id]
+    lifetime = {"limited": 0, "control": 0}
+    limited_before_reset = 0
+
+    async def record(step):
+        # The Go proxy clients measure each authenticated HTTP request and response.
+        received, limited_bytes, control_bytes = (await asyncio.to_thread(input)).split()
+        assert received == step, (received, step)
+        lifetime["limited"] += int(limited_bytes)
+        lifetime["control"] += int(control_bytes)
+        await record_user_usages()
+        with GetDB() as db:
+            for user in db.query(User):
+                total = lifetime[user.username]
+                current = total - (limited_before_reset if user.username == "limited" else 0)
+                assert (user.used_traffic, user.lifetime_used_traffic) == (current, total), (
+                    step, user.username, user.used_traffic, user.lifetime_used_traffic, current, total
+                )
+                assert sum(row.used_traffic for row in user.node_usages) == total
+            assert sum(row.downlink for row in db.query(NodeUsage)) == sum(lifetime.values())
+        assert not any(stat.usage for stat in await client.fetch_users_stats())
+
     try:
         async with asyncio.timeout(15):
             while not client.synced:
@@ -78,24 +99,20 @@ async def exercise():
             assert [s.name for s in saved.services] == ["local"]
             assert [(h.id, h.address) for h in saved.hosts] == [(host_id, "saved.example")]
 
-        await wait_for_step("revoke")
+        await record("review")
+        await review_users()
         with GetDB() as db:
             limited = db.query(User).filter_by(username="limited").one()
-            limited.used_traffic = limited.data_limit
-            assert limited.data_limit_reached and not limited.is_active
-            marznode.operations.update_user(limited, remove=True)
-            limited.activated = False
-            db.commit()
+            assert limited.data_limit_reached and not limited.activated
 
-        await wait_for_step("reactivate")
+        await record("reset")
+        limited_before_reset = lifetime["limited"]
+        await reset_user_data_usage()
         with GetDB() as db:
             limited = db.query(User).filter_by(username="limited").one()
-            crud.reset_user_data_usage(db, limited)
-            assert limited.is_active
-            marznode.operations.update_user(limited)
-            limited.activated = True
-            db.commit()
-        await wait_for_step("finish")
+            assert limited.used_traffic == 0 and limited.is_active and limited.activated
+            assert limited.lifetime_used_traffic == limited_before_reset
+        await record("finish")
     finally:
         if client._streaming_task:
             client._streaming_task.cancel()

@@ -1,0 +1,92 @@
+package panel
+
+import (
+	"context"
+	"log/slog"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/stats"
+	"google.golang.org/grpc/status"
+
+	"marzgo/internal/panel/wire"
+)
+
+// GRPCServer registers the inherited service and observes the transport result
+// of unary responses. Its caller owns Serve and Stop.
+func (s *Server) GRPCServer(opts ...grpc.ServerOption) *grpc.Server {
+	rpc := grpc.NewServer(append(opts, grpc.StatsHandler(usageTransport{s}))...)
+	wire.RegisterMarzServiceServer(rpc, s)
+	return rpc
+}
+
+// A unary handler returns before grpc-go attempts the write. The gate belongs
+// to the poll until its End event, so concurrent callers cannot take the same
+// batch. Only the outbound payload, trailers and local success retire it.
+type usageTransport struct{ s *Server }
+type usagePoll struct{ ownsGate, wrotePayload, wroteTrailer bool }
+type usagePollKey struct{}
+
+func (usageTransport) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+func (usageTransport) HandleConn(context.Context, stats.ConnStats)                       {}
+
+func (usageTransport) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	if info.FullMethodName == wire.MarzService_FetchUsersStats_FullMethodName {
+		return context.WithValue(ctx, usagePollKey{}, new(usagePoll))
+	}
+	return ctx
+}
+
+func (h usageTransport) HandleRPC(ctx context.Context, event stats.RPCStats) {
+	poll, _ := ctx.Value(usagePollKey{}).(*usagePoll)
+	if poll == nil {
+		return
+	}
+	// Unary sending and End run sequentially after FetchUsersStats returns.
+	switch event := event.(type) {
+	case *stats.OutPayload:
+		poll.wrotePayload = poll.ownsGate && event.Payload == h.s.pending
+	case *stats.OutTrailer:
+		poll.wroteTrailer = true
+	case *stats.End:
+		if poll.ownsGate {
+			if poll.wrotePayload && poll.wroteTrailer && event.Error == nil {
+				h.s.pending = nil
+			}
+			<-h.s.usageGate
+		}
+	}
+}
+
+func (s *Server) FetchUsersStats(ctx context.Context, _ *wire.Empty) (*wire.UsersStats, error) {
+	poll, _ := ctx.Value(usagePollKey{}).(*usagePoll)
+	if poll == nil {
+		return nil, status.Error(codes.Internal, "missing panel usage transport handler")
+	}
+	select {
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case s.usageGate <- struct{}{}:
+		poll.ownsGate = true
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	if s.pending == nil {
+		// Xray resets counters while answering. Finish the bounded backend
+		// call even if this panel connection disappears in the meantime.
+		usage, err := s.backend.Usage(s.ctx)
+		if err != nil {
+			slog.Warn("Failed to collect user traffic", "error", err)
+			return nil, status.Error(codes.Unknown, "Internal Server Error")
+		}
+		s.pending = &wire.UsersStats{UsersStats: make([]*wire.UsersStats_UserStats, 0, len(usage))}
+		for uid, bytes := range usage {
+			s.pending.UsersStats = append(s.pending.UsersStats, &wire.UsersStats_UserStats{Uid: uid, Usage: bytes})
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	return s.pending, nil
+}

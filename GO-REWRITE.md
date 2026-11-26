@@ -55,7 +55,7 @@ XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./integration
 
 The test starts its own loopback Xray process and HTTP origin. It populates 5,000 accounts on one inbound, checks the backend's account count, and exchanges traffic using existing Marznude credentials. It checks the exact mutations for an unchanged snapshot, rotation, revocation and reactivation. It also discards one successful add acknowledgement and exercises explicit retry. Each probe uses a fresh connection. Elapsed times begin with decoded targets in memory.
 
-This milestone targets a running VLESS backend with a known inbound inventory. The panel adapter now schedules retries for uncertain operations and finishes accepted updates after cancellation. Process supervision, traffic accounting and a deployable listener are later stages. A fresh backend process needs fresh reconciliation state followed by replay. The Python deployment instructions remain applicable until the Go node passes the panel compatibility gates.
+This milestone targets a running VLESS backend with a known inbound inventory. The panel adapter now schedules retries for uncertain operations and finishes accepted updates after cancellation. Process supervision and a deployable listener are later stages. A fresh backend process needs fresh reconciliation state followed by replay. The Python deployment instructions remain applicable until the Go node passes the panel compatibility gates.
 
 The Xray adapter uses generated management messages from the descriptors already checked into Marznude. To regenerate them, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
 
@@ -63,9 +63,9 @@ On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for th
 
 ## Panel membership RPCs
 
-The Go panel adapter registers the upstream `marznode.MarzService` wire contract. Its implemented slice is backend discovery (`FetchBackends`), the complete user snapshot (`RepopulateUsers`) and streamed changes (`SyncUsers`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
+The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
 
-Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. Production startup, backend supervision, traffic counters, config operations, log streaming, backend status and deployment packaging are still open.
+Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. Production startup, backend supervision, config operations, log streaming, backend status and deployment packaging are still open.
 
 Run the panel membership fixture from this checkout. Set the three paths to the panel source, an interpreter with its dependencies installed, and the Xray executable:
 
@@ -78,4 +78,12 @@ go test -count=1 -v ./integration -run '^TestPanelMembership$'
 
 To regenerate the panel bindings from the unchanged proto, install the plugin versions recorded at the top of the generated files and run `go generate ./internal/panel`.
 
-The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib monitors. The latter omits ALPN, so the Go server accepts authenticated HTTP/2 connections with either negotiated h2 or no advertised protocol. The tests reject untrusted or missing client certificates. The quota test seeds the used-traffic counter and invokes the panel update path directly. Testing the accounting collector and periodic scheduler remains part of the traffic milestone.
+The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib monitors. The latter omits ALPN, so the Go server accepts authenticated HTTP/2 connections with either negotiated h2 or no advertised protocol. The tests reject untrusted or missing client certificates.
+
+## Traffic accounting
+
+`FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. This differs from the Python reference so one malformed row cannot discard traffic already reset for other users.
+
+Create the serving gRPC instance with `Server.GRPCServer`. It tracks when grpc-go finishes writing each stats response. One poll owns the batch at a time. Panel cancellation lets the bounded Xray read finish. After a locally detected failed response, the next poll receives the retained batch before the node reads newer counters. Retained batches live in memory. The protocol has no acknowledgement of a panel database commit, so a lost Xray reply after reset, a node crash or a failure after a successful local send can still lose accounting data.
+
+The live panel fixture measures both directions of fresh VLESS traffic and compares those byte counts with the panel database. It invokes the upstream recording, quota-review and due daily-reset jobs directly for both transports. It checks a zero-delta second read, denial after quota exhaustion, continued access for a control account and successful reactivation with the original key. Scheduler timing and config-save recovery are separate tests.
