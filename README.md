@@ -1,4 +1,10 @@
-# marznude
+# Marzgo
+
+Marzgo is a local Go port in development, forked from Marznude at `27d2952`.
+The Compose file and deployment instructions below still run the Python node.
+See the [Go rewrite plan](GO-REWRITE.md) for current scope and acceptance tests.
+
+## Marznude reference implementation
 
 A fork of [Marznode](https://github.com/marzneshin/marznode) for use with the Marzneshin panel.
 
