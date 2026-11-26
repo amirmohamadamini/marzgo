@@ -73,12 +73,8 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 func TestManagedRejectsChangedInventoryBeforeTesting(t *testing.T) {
 	const api = "127.0.0.1:8090"
 	const source = `{"inbounds":[{"protocol":"vless","tag":"vpn"}]}`
-	cfg, err := runtimeConfig([]byte(source), api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := &Managed{runtime: cfg, address: api, binary: "must-not-run"}
-	_, err = m.prepare(t.Context(), `{"inbounds":[{"protocol":"vless","tag":"vpn2"}]}`)
+	m := &Managed{source: source, runtime: []byte(source), address: api, binary: "must-not-run"}
+	_, err := m.prepare(t.Context(), `{"inbounds":[{"protocol":"vless","tag":"vpn2"}]}`)
 	if err == nil || err.Error() != "changing Xray inbounds is unsupported" {
 		t.Fatalf("got %v", err)
 	}

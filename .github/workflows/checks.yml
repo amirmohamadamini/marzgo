@@ -33,7 +33,28 @@ jobs:
             -keyout "$MARZGO_DATA_DIR/server.key" -out "$MARZGO_DATA_DIR/server.cert"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=panel \
             -keyout "$RUNNER_TEMP/panel.key" -out "$MARZGO_DATA_DIR/client.pem"
-          echo '{"inbounds":[{"tag":"vpn","listen":"127.0.0.1","port":25981,"protocol":"vless","settings":{"clients":[],"decryption":"none"}}],"outbounds":[{"protocol":"freedom"}]}' > "$MARZGO_DATA_DIR/xray_config.json"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext 'subjectAltName=DNS:localhost' \
+            -keyout "$MARZGO_DATA_DIR/proxy.key" -out "$MARZGO_DATA_DIR/proxy.pem"
+          cat > "$MARZGO_DATA_DIR/xray_config.json" <<'JSON'
+          {
+            "inbounds": [{
+              "tag": "vpn", "listen": "127.0.0.1", "port": 25981, "protocol": "vless",
+              "settings": {"clients": [], "decryption": "none"},
+              "streamSettings": {
+                "network": "ws", "wsSettings": {"path": "/vpn"}, "security": "tls",
+                "tlsSettings": {
+                  "alpn": ["http/1.1"],
+                  "certificates": [{
+                    "certificateFile": "/var/lib/marznode/proxy.pem",
+                    "keyFile": "/var/lib/marznode/proxy.key"
+                  }]
+                }
+              }
+            }],
+            "outbounds": [{"protocol": "freedom"}]
+          }
+          JSON
           compose=(docker compose -p marzgo-ci -f compose.go.yml)
           trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
           "${compose[@]}" build
@@ -42,7 +63,13 @@ jobs:
           for attempt in {1..45}; do
             if timeout 2 openssl s_client -connect 127.0.0.1:25980 -alpn h2 -brief -verify_return_error \
               -CAfile "$MARZGO_DATA_DIR/server.cert" -cert "$MARZGO_DATA_DIR/client.pem" \
-              -key "$RUNNER_TEMP/panel.key" </dev/null 2>/dev/null; then exit 0; fi
+              -key "$RUNNER_TEMP/panel.key" </dev/null 2>/dev/null; then
+              handshake=$(timeout 3 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
+                -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
+                -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)
+              grep -Fx 'ALPN protocol: http/1.1' <<< "$handshake"
+              exit 0
+            fi
             sleep 1
           done
           exit 1

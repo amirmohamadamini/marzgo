@@ -12,7 +12,7 @@ import (
 
 // runtimeConfig adds the private management listener and traffic counters to
 // the process config. The panel continues to read and edit the original bytes.
-func runtimeConfig(source []byte, address string) ([]byte, error) {
+func runtimeConfig(source []byte, address string) (map[string]any, error) {
 	endpoint, err := netip.ParseAddrPort(address)
 	if err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
 		return nil, errors.New("Xray management requires a loopback IP and port")
@@ -72,7 +72,7 @@ func runtimeConfig(source []byte, address string) ([]byte, error) {
 	}
 	level["statsUserUplink"] = true
 	level["statsUserDownlink"] = true
-	return json.Marshal(cfg)
+	return cfg, nil
 }
 
 func configObject(parent map[string]any, key string) (map[string]any, error) {

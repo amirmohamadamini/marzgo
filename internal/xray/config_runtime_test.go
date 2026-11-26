@@ -10,7 +10,11 @@ import (
 func TestRuntimeConfigKeepsPanelSettings(t *testing.T) {
 	const address = "127.0.0.1:49001"
 	source := []byte(`{"policy":{"levels":{"0":{"handshake":9,"statsUserUplink":false},"7":{"connIdle":500}}},"api":{"tag":"panel","services":["LoggerService","HandlerService"]},"routing":{"large":9007199254740993}}`)
-	got, err := runtimeConfig(source, address)
+	fields, err := runtimeConfig(source, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}

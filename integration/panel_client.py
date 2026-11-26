@@ -1,6 +1,7 @@
 """Drive the upstream panel monitor, accounting and quota jobs against disposable SQLite."""
 import asyncio
 import atexit
+from contextlib import asynccontextmanager
 import ctypes
 from datetime import datetime, timedelta
 import json
@@ -54,6 +55,23 @@ async def connect_node(node):
         cert.certificate = Path("cert.pem").read_text()
     await marznode.operations.add_node(node, cert)
     return marznode.nodes[node.id]
+
+
+@asynccontextmanager
+async def running_node(binary):
+    proc = await asyncio.create_subprocess_exec(binary)
+    try:
+        yield proc
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 8)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise
+        assert proc.returncode == 0, f"node exited with status {proc.returncode}"
 
 
 async def disconnect_node(client):

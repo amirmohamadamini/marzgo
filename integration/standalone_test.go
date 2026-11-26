@@ -19,7 +19,16 @@ import (
 )
 
 func TestStandaloneNode(t *testing.T) {
-	root, python, xray, script := panelPaths(t, "standalone_client.py")
+	runStandalone(t, "standalone_client.py", 1)
+}
+
+func TestStandaloneTransports(t *testing.T) {
+	runStandalone(t, "transport_client.py", 4) // Three VLESS inbounds and a client proxy.
+}
+
+func runStandalone(t *testing.T, scriptName string, extraPorts int) {
+	t.Helper()
+	root, python, xray, script := panelPaths(t, scriptName)
 	node := filepath.Join(t.TempDir(), "marzgo")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", node, "../cmd/marzgo").CombinedOutput(); err != nil {
 		t.Fatalf("build standalone node: %v\n%s", err, out)
@@ -37,7 +46,7 @@ func TestStandaloneNode(t *testing.T) {
 			defer origin.Close()
 			var ports []string
 			var listeners []net.Listener
-			for range 2 {
+			for range 1 + extraPorts {
 				l, err := net.Listen("tcp4", "127.0.0.1:0")
 				if err != nil {
 					t.Fatal(err)
@@ -52,7 +61,8 @@ func TestStandaloneNode(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, python, script, root, transport, ports[0], node, ports[1], origin.Listener.Addr().String())
+			args := []string{script, root, transport, ports[0], node, origin.Listener.Addr().String()}
+			cmd := exec.CommandContext(ctx, python, append(args, ports[1:]...)...)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "XRAY_EXECUTABLE_PATH="+xray, "XRAY_ASSETS_PATH="+dir,
 				"XRAY_ENABLED=true", "HYSTERIA_ENABLED=false", "SING_BOX_ENABLED=false", "XRAY_API_ADDRESS=",

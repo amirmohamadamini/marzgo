@@ -1,6 +1,6 @@
 """Keep the upstream monitor connected across two standalone node lifetimes."""
 import asyncio
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing
 import json
 from pathlib import Path
 import sys
@@ -9,33 +9,16 @@ from uuid import uuid4
 
 from panel_client import (
     GetDB, Inbound, Node, NodeStatus, Service, User, connect_node, disconnect_node, fixture_node,
-    record_user_usages, transport,
+    record_user_usages, running_node, transport,
 )
 from app.config.env import TASKS_RECORD_USER_USAGES_INTERVAL
 from vless_probe import probe
 
-binary, inbound_port, origin = sys.argv[4:]
+binary, origin, inbound_port = sys.argv[4:]
 inbound = {
     "tag": "vpn0", "protocol": "vless", "listen": "127.0.0.1", "port": int(inbound_port),
     "settings": {"decryption": "none", "clients": []},
 }
-
-
-@asynccontextmanager
-async def running_node():
-    proc = await asyncio.create_subprocess_exec(binary)
-    try:
-        yield proc
-    finally:
-        if proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 8)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
-                raise
-        assert proc.returncode == 0, f"node exited with status {proc.returncode}"
 
 
 async def await_access(proc, key):
@@ -124,7 +107,7 @@ async def exercise():
 
     poll = asyncio.create_task(poll_usage())
     try:
-        async with running_node() as proc:
+        async with running_node(binary) as proc:
             # Avoid filling the log tail with rejected probes while the TLS
             # listener is still waiting for the first panel connection.
             async with asyncio.timeout(45):
@@ -137,7 +120,7 @@ async def exercise():
                 db.add(User(username="second", key=second, services=[db.get(Service, service_id)]))
                 db.commit()
         started = time.monotonic()
-        async with running_node() as proc:
+        async with running_node(binary) as proc:
             await await_access(proc, second)
             await asyncio.to_thread(probe, origin, inbound, first)
             assert client.synced

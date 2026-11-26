@@ -5,13 +5,25 @@ Both implementations manage Xray only. Use `compose.go.yml` for the opt-in Go ca
 
 ## Run one Go canary
 
-**Choose a node whose entire panel inventory is plain TCP/raw VLESS.** This release accepts JSON with tagged VLESS inbounds, numeric ports, decryption set to `none` and empty static account lists. VLESS transport security must be absent or `none`. Keep nodes using REALITY, TLS-wrapped VLESS, WebSocket or VMess on an implementation that supports their full inventory. This restriction concerns proxy inbounds. The Go management connection to the panel uses mutual TLS by default.
+**Check every inbound before choosing a node.** The Go canary accepts JSON with uniquely tagged VLESS inbounds, a single numeric port per inbound, `decryption: "none"` and empty or omitted static account lists. An unsupported inbound fails the whole preflight. The existing Marzneshin panel may delete hosts and service associations when a node reports a partial inventory.
+
+| Xray proxy transport | Accepted inbound settings |
+| --- | --- |
+| TCP/raw | Omit `streamSettings.network` or use `tcp` or `raw`. The matching transport settings may omit the header or set its type to `none`. |
+| WebSocket | Use `network: "ws"`. The optional `wsSettings.path` accepts a plain absolute path such as `/vpn/ws` or an empty string. Omit `host` or set it to `""`. Custom hosts, headers, early data, escaped paths and query strings are outside the profile. |
+| Security on either transport | Omit `security` or use `none` for plaintext. For ordinary server TLS, set `security: "tls"` and supply `tlsSettings.certificates`. Each entry takes an absolute `certificateFile` and `keyFile` pair or inline `certificate` and `key` arrays of PEM lines. Both transports accept an optional `tlsSettings.serverName`. |
+| WebSocket over TLS | Also set `tlsSettings.alpn` to exactly `["http/1.1"]`. The panel's default Xray subscription offers HTTP/2 first, and the WebSocket upgrade requires HTTP/1.1. For TCP/raw TLS, omit `alpn`. |
+
+The panel's subscription host supplies the public address. For TLS, clients must trust the proxy certificate and its name must match the address or the SNI configured on that host. Python discovery leaves SNI empty for ordinary TLS, including when the Xray source contains `serverName`. For WS the panel uses the discovered path unless the subscription host overrides it. REALITY, Vision flow, fallbacks, client-certificate authentication on proxy inbounds and other proxy protocols remain outside this canary. The Go **management** connection to Marzneshin uses a separate mutual-TLS setup by default.
 
 From the Marzgo checkout on the node host:
 
 1. Record the existing container ID, management address/port, authentication algorithm, inbound tags, and volume mounts. Back up the config, node TLS keypair and trusted panel certificate. Keep the old container available for rollback. Discovery can remove hosts and service associations from the panel database if a previously published tag disappears.
 2. Prepare a **separate copy** of the working data directory. The Go Compose file expects `xray_config.json`, `server.key`, `server.cert` and `client.pem` there. Copy the actual server keypair from the old container if it lives under `/app`. Include any assets referenced by the configuration and reproduce any extra mounts. Set `MARZGO_DATA_DIR` to the absolute host path. Match the old `SERVICE_ADDRESS`, `SERVICE_PORT` and `AUTH_GENERATION_ALGORITHM` if they differ from the defaults. For an existing plaintext grpcio connection, explicitly set `INSECURE=true` and retain its network access controls. An explicit Xray API listener in the source must use loopback. If you set `XRAY_API_ADDRESS` as well, both addresses must match.
-3. Build and check the candidate while Python is still serving. These commands use a separate Compose project. The preflight validates the config and certificates without binding the service or proxy ports.
+
+   For proxy TLS file pairs, use paths visible **inside the Go container**. For example, put `proxy/fullchain.pem` and `proxy/key.pem` under `MARZGO_DATA_DIR` and reference `/var/lib/marznode/proxy/fullchain.pem` and `/var/lib/marznode/proxy/key.pem` in Xray. If your certificate manager uses symlinks, the resolved files must also be readable inside the container. File references keep the key bytes out of the source returned by the panel's config editor. Inline PEM is part of that source. After renewing files at the same paths, restart the Xray backend from the panel to load the new pair.
+
+3. Build and check the candidate while Python is still serving. These commands use a separate Compose project. Preflight checks the inventory, keypairs and Xray configuration without binding the service or proxy ports. The fresh subscription connection in step 5 verifies the public address, certificate trust and routing.
 
    ```sh
    export MARZGO_DATA_DIR=/var/lib/marzgo-canary

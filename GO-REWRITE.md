@@ -65,7 +65,7 @@ On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for th
 
 The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
 
-Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. The opt-in Go Compose target now provides startup and a listener for the plain VLESS profile. The managed backend streams Xray logs. Wider inbound protocol support remains open.
+Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` with disposable SQLite state. The integration listener and certificates belong to the test harness. The managed backend also implements config read, restart and running status. The opt-in Go Compose target provides startup and a listener for the VLESS TCP/raw and WebSocket profiles, with either plaintext or ordinary server TLS. The managed backend streams Xray logs. Wider inbound protocol support remains open.
 
 Run the panel membership fixture from this checkout. Set the three paths to the panel source, an interpreter with its dependencies installed, and the Xray executable:
 
@@ -94,6 +94,8 @@ The panel allows five seconds for the entire save, including the Xray restart, b
 
 The Go managed backend accepts JSON source with a fixed set of VLESS inbounds and empty static client lists. It injects its private loopback API and usage counters into the process configuration. The panel reads back the source it saved. Edits that change the published inbound inventory or effective management settings are rejected before stopping the old core. Adding/removing inbound tags and rebuilding discovery metadata is a later milestone.
 
+The fixed-inbound check compares the complete canonical inbound configuration. To change the WS path, TLS certificate references or inline certificate bytes, preflight a separate node configuration and restart the full node. When renewing files at the same mounted paths, restart the Xray backend from the panel. Each backend generation uses the validated certificate and key bytes captured at startup or restart. An invalid renewal fails before the old core stops, and rollback can restore the previous bytes.
+
 A valid replacement must pass Xray's config test, start its management API and restore user access before the source file is replaced. If launch, replay or persistence fails after the old core stops, the backend attempts to restore the old config and users. Open proxy connections can drop on restart. Draining Xray counters before shutdown preserves the observed deltas. Traffic that arrives between the final read and process exit can still escape accounting.
 
 The opt-in integration case runs the upstream config-save route handler, transports, and database locally. It checks source readback, database health and real proxy access independently. The harness supplies the Go listener and inbound inventory. The default Compose deployment continues to run Python.
@@ -110,6 +112,12 @@ With the panel and Xray fixture variables set as above, repeat this gate with `g
 Use the [canary guide](README.md#run-one-go-canary) for the separate Go Compose target. `cmd/marzgo` checks the complete source inventory before serving and registers the standard gRPC health service. The Go node requires an existing server keypair and trusted panel certificate in TLS mode. The TLS restart window lets the panel notice a fast restart and send a new snapshot. If Xray dies unexpectedly, the node exits and the Compose restart policy replaces the node. Recovery of in-memory users then depends on a reachable panel. A deliberate config replacement has its own replay and rollback path.
 
 Test the discovery contract with `MARZNODE_PYTHON=/path/to/reference/venv/bin/python go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
+
+### VLESS subscription transports
+
+The [canary profile](README.md#run-one-go-canary) lists the accepted transport, security and certificate settings. Discovery normalizes TCP/raw to `tcp` and reports `ws` for WebSocket. An omitted WS host or path is JSON null, an explicit empty string stays empty, and ordinary TLS reports `tls: "tls"` with `sni: []`. The node publishes only subscription metadata. The config editor separately returns the original source, including any inline PEM.
+
+For the live transport check, run `go test -race -count=1 -v ./integration -run '^TestStandaloneTransports$'` with the panel and Xray fixture variables above. Both the plaintext grpcio and mutual-TLS grpclib monitors discover one TCP+TLS, one WS and one WS+TLS inbound. The test checks the existing host and service associations, obtains Xray subscriptions from the panel, and sends a fresh request through each subscription to a loopback origin. The fixture uses a private test CA and a matching panel host SNI for the TLS inbounds. The panel offers its default ALPN list and the WS+TLS server selects HTTP/1.1. A wrong server name or unregistered user must fail.
 
 ## Panel backend logs
 

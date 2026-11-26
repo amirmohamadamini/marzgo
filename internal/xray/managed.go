@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"syscall"
 	"time"
@@ -132,31 +133,38 @@ func (m *Managed) Config() string {
 	return m.source
 }
 
-// The runtime encoder produces canonical object field order. Compare its
-// inventory before touching the core, since panel discovery owns a fixed view.
+// Compare the effective source settings before loading certificate files. A
+// valid same-path rotation only changes the private runtime PEM for this launch.
 func (m *Managed) prepare(ctx context.Context, source string) ([]byte, error) {
-	cfg, err := runtimeConfig([]byte(source), m.address)
+	fields, err := runtimeConfig([]byte(source), m.address)
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]json.RawMessage
-	if err = json.Unmarshal(cfg, &fields); err != nil {
-		return nil, err
-	}
 	if m.runtime != nil {
-		var old map[string]json.RawMessage
-		if err := json.Unmarshal(m.runtime, &old); err != nil {
+		old, err := runtimeConfig([]byte(m.source), m.address)
+		if err != nil {
 			return nil, err
 		}
 		for _, key := range []string{"inbounds", "api", "stats", "policy"} {
-			if !bytes.Equal(fields[key], old[key]) {
+			if !reflect.DeepEqual(fields[key], old[key]) {
 				return nil, fmt.Errorf("changing Xray %s is unsupported", key)
 			}
 		}
 	} else {
-		if err := validateInventory(fields["inbounds"], m.flows); err != nil {
+		raw, err := json.Marshal(fields["inbounds"])
+		if err != nil {
 			return nil, err
 		}
+		if err := validateInventory(raw, m.flows); err != nil {
+			return nil, err
+		}
+	}
+	if err := snapshotTLS(fields); err != nil {
+		return nil, err
+	}
+	cfg, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
