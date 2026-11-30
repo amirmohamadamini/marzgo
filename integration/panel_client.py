@@ -141,6 +141,10 @@ async def exercise():
 
         await record("reset")
         limited_before_reset = lifetime["limited"]
+        # A queued update can still refer to a tag retired while disconnected.
+        # The same panel writer must be able to send the subsequent quota reset.
+        await client.update_user(types.SimpleNamespace(id=999, username="stale", key="unused"),
+                                 {"retired-tag"})
         await reset_user_data_usage()
         with GetDB() as db:
             limited = db.query(User).filter_by(username="limited").one()

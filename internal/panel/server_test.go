@@ -147,6 +147,24 @@ func TestStreamDefersLostReplyAndReadsThroughHalfClose(t *testing.T) {
 	})
 }
 
+func TestStreamKeepsApplyingUpdatesAfterRejectedUser(t *testing.T) {
+	b := &testBackend{fail: map[uint32]error{2: errors.New("invalid account")}}
+	s, err := New(b, inventory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	stream := &testStream{items: []*wire.UserData{
+		user(1, "retired-tag"), user(2, "one"), user(3, "one"), user(2, "one"),
+	}}
+	if err := s.SyncUsers(stream); err != nil || !stream.closed {
+		t.Fatalf("SyncUsers returned %v, closed %v", err, stream.closed)
+	}
+	if !slices.Equal(b.adds, []uint32{2, 3, 2}) {
+		t.Fatalf("backend add attempts: %v", b.adds)
+	}
+}
+
 func TestSnapshotRetriesOnlyUncertainUsersAfterMixedFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &testBackend{fail: map[uint32]error{1: errors.New("invalid credential"), 2: reconcile.ErrUncertain}}

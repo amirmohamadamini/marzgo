@@ -122,12 +122,20 @@ func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
 			return err
 		}
 		if err := s.users.Update(ctx, target(data)); err != nil {
-			// The Python stream keeps accepting updates after a lost backend
-			// reply. The retry worker repairs the user's latest intent.
-			if ctx.Err() == nil && reconcile.IsUncertain(err) {
-				continue
+			if ctx.Err() != nil {
+				return status.FromContextError(ctx.Err()).Err()
 			}
-			return panelError(ctx, err)
+			// The panel sends independent updates on one long-lived stream.
+			// Closing it on a single rejected user can strand later updates.
+			// The retry worker already handles uncertain backend replies.
+			if !reconcile.IsUncertain(err) {
+				reason := "backend rejected membership"
+				var tags snapshot.UnknownTagsError
+				if errors.As(err, &tags) {
+					reason = "unknown inbound tag"
+				}
+				slog.Warn("Panel user update rejected", "user_id", data.GetUser().GetId(), "reason", reason)
+			}
 		}
 	}
 }
