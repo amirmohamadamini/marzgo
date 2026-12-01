@@ -12,7 +12,7 @@ Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go nod
 
 ## Existing evidence and repeatable comparisons
 
-The panel and node proto files matched byte for byte at the start of this fork. The initial Python reference suite passed 51 tests on that baseline. The Python suite remains part of CI. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
+The panel and node proto files matched byte for byte at the start of this fork. CI runs the Python reference suite. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
 
 The checked-in [config-save test](integration/config_test.go) exercises 3,000 users on three inbounds. Earlier Python runs observed the last user accessible after 5.63 seconds over plaintext and 5.31 seconds over TLS. The [standalone tests](integration/standalone_test.go) cover panel reconnect, database-backed discovery and live proxy requests over both transports.
 
@@ -45,7 +45,7 @@ The incremental user stream skips a rejected update and continues with the next 
 
 The panel adapter schedules retries for uncertain operations and finishes accepted updates after cancellation. Before retrying an uncertain add, the reconciler removes the possibly installed account. This matters for Shadowsocks, whose validator permits duplicate adds for the same email. `TestShadowsocksLostAddReply` verifies one account after repair and zero after revocation against the real Xray process.
 
-The Xray adapter uses the Python descriptors shipped with this fork. To refresh those descriptors and the two Python management service stubs, run `uv run marznode/backends/xray/api/proto/compile.py` with Go installed. The generator pins the schema version that matches the inherited wire contract. The Xray executable version is pinned separately in the Dockerfiles. To regenerate them, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
+The Xray adapter uses the Python descriptors shipped with this fork. To refresh those descriptors and the two Python management service stubs, run `uv run marznode/backends/xray/api/proto/compile.py` with Go installed. The generator pins the schema version that matches the inherited wire contract. The Xray executable version is pinned separately in the Dockerfiles. To regenerate the Go wire bindings, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
 
 On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. Repeat the Python comparison in this workspace with `PYTHONPATH=. ../test-env/bin/python ../marzgo-python-reference.py` from this checkout. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment.
 

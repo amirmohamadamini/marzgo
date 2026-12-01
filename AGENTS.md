@@ -1,6 +1,6 @@
 # Working on Marzgo
 
-Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for completed milestones, integration fixtures and outstanding work. Both implementations use Xray as their only backend. The inherited Python implementation is the behavior reference. The default Dockerfile and Compose service launch Go. `compose.python.yml` provides the Python rollback image under the same service name.
+Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for compatibility traps, integration fixtures and benchmark scope. Both implementations use Xray as their only backend. The inherited Python implementation is the behavior reference. The default Dockerfile and Compose service launch Go. `compose.python.yml` provides the Python rollback image under the same service name.
 
 ## Code map
 
@@ -19,6 +19,8 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 - The panel removes missing inbound tags from its database during discovery. Preserve tag identity and host/service associations. Reject invalid snapshots before changing membership.
 - Compare discovery JSON with the inherited Python resolver, including omitted WS host/path values and the empty TLS SNI list. The panel chooses a random element of the discovered host value. Give it a list for a configured transport host so it uses the full hostname. Keep TLS key material and file paths out of discovery.
 - Keep VLESS, VMess, Trojan and classic Shadowsocks PLAIN/XXH128 credentials compatible with existing clients. Shadowsocks accepts duplicate adds for the same email, so remove the uncertain membership before retrying. Distinguish a confirmed change from a lost backend reply, especially across quota resets, key rotation and backend replay.
+- In Go, a rejected incremental `SyncUsers` update must leave the stream usable for later additions and quota resets. The full snapshot still requires validation before any membership changes.
+- Both runtimes manage Xray through a Unix socket in an owner-only directory. Keep this internal endpoint separate from the panel-facing gRPC listener.
 - A config save has a five-second panel deadline that includes the follow-up discovery and full user snapshot. Test the stored source, backend readiness and fresh proxy access after a valid and a rejected edit.
 - `StreamBackendLogs` must replay the requested history and keep delivering live Xray output across backend replacement. A slow or disconnected viewer must allow Xray and other viewers to keep running.
 - A destructive traffic-counter read needs a single owner. Test what happens if two panel polls overlap or a caller disappears after the backend resets its counters.
@@ -43,4 +45,4 @@ go test -race -count=1 -v ./integration
 
 Set `MARZNODE_PYTHON` to the Python reference interpreter to run the discovery parity test. Without the matching variables the corresponding live or parity tests skip. Read the verbose output before reporting a live result. If changing the Python reference or packaging, run `python -m unittest discover -s tests -v` in a Python 3.12+ environment with the package installed. Verify both runtime images with `docker compose build` and `docker compose -f compose.python.yml build`. The CI image checks authenticate to gRPC, register a user and request a fresh origin URL through Xray over WebSocket and TLS.
 
-The private publishing target is `amirmohamadamini/marzgo`. Check the tracked branch and remote before pushing. Keep deployment credentials and real user data out of fixtures. When a milestone changes runnable behavior, update the rewrite plan and indicate what still runs only in the integration harness.
+The private publishing target is `amirmohamadamini/marzgo`. Check the tracked branch and remote before pushing. Keep deployment credentials and real user data out of fixtures. Document operator-facing changes in [README.md](README.md) or [OPERATIONS.md](OPERATIONS.md). Update [GO-REWRITE.md](GO-REWRITE.md) when compatibility evidence or benchmark scope changes.

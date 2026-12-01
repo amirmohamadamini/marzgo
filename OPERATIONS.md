@@ -25,7 +25,7 @@ Use a maintenance window. The cutover ends active proxy connections, and the pan
 
 - Record the existing Compose project, files, environment, image tag and ID, mounts and service name. If the panel and Python node share a project, identify the node service so you can stop just that service during the cutover.
 - Back up the panel database. Record the current Xray tags and their host and service associations. Marzneshin deletes missing tags and their associations during discovery, so preserve the full inventory and the exact tag names.
-- For the Python fallback, check the permissions on the existing management private key. The key must be owner-only (typically mode 0600). If other users could read an older key, rotate the management identity and update the panel’s pinned certificate. If an earlier Python node ran REALITY with untrusted local processes or exposed debug configuration, rotate its REALITY keypair, refresh subscriptions and remove any retained `xray_config_debug.json` after reviewing exposure.
+- For the Python fallback, check the permissions on the existing management private key. The key must be owner-only (typically mode 0600). If other users could read an older key, rotate the management identity and update any clients that pin its certificate. The stock grpclib panel client has no server-certificate pin. If an earlier Python node ran REALITY with untrusted local processes or exposed debug configuration, rotate its REALITY keypair, refresh subscriptions and remove any retained `xray_config_debug.json` after reviewing exposure.
 - Back up the original Xray source, mounted data, proxy certificate files and management keypair. In mutual TLS mode, preserve the trusted panel client certificate as well. Keep backups and private keys in access-restricted storage outside the checkout. Pause config edits while you stage and switch the node.
 - If the node serves any Hysteria or sing-box services, move those users to working Xray inbounds, update subscription hosts as needed and verify client access before switching. Both images in this repository require Xray and reject enabled Hysteria or sing-box.
 
@@ -88,8 +88,8 @@ docker compose -p "$project" run --rm --no-deps marznode -check
 Pause automation that starts the original node, including whole-project Compose starts. Disable its container restart policy at cutover so a Docker daemon restart cannot start both nodes.
 
 ```sh
-old_node stop marznode &&
-  docker update --restart=no "$old_container" &&
+docker update --restart=no "$old_container" &&
+  old_node stop marznode &&
   docker compose -p "$project" up -d --no-build marznode
 docker compose -p "$project" logs --tail=50 marznode
 ```

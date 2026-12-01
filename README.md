@@ -12,7 +12,7 @@ git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git
 cd marzgo
 ```
 
-If Git asks for credentials, authenticate with a GitHub account or deploy key that has access. An operator with an authenticated checkout can also transfer the tracked source to the node.
+Use GitHub credentials with the HTTPS URL above. For an SSH deploy key, clone `git@github.com:amirmohamadamini/marzgo.git` with the same branch option. An operator with an authenticated checkout can also transfer the tracked source to the node.
 
 ## Run the node
 
