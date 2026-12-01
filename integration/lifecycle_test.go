@@ -83,7 +83,7 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"SERVICE_ADDRESS=127.0.0.1", "SERVICE_PORT="+strconv.Itoa(ports[0]), "INSECURE=true",
 		"XRAY_VLESS_REALITY_FLOW=xtls-rprx-vision", "AUTH_GENERATION_ALGORITHM=plain", "XRAY_EXECUTABLE_PATH="+filepath.Join(dir, "xray"),
-		"XRAY_CONFIG_PATH="+filepath.Join(dir, "config.json"), "XRAY_API_ADDRESS="+address(ports[1]),
+		"XRAY_CONFIG_PATH="+filepath.Join(dir, "config.json"), "TMPDIR="+dir, "XRAY_API_ADDRESS=",
 		"CHILD_PID_FILE="+filepath.Join(dir, "child.pid"))
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
@@ -176,7 +176,16 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	if err := edit(strings.Replace(edited, `"tag":"keep"`, `"tag":"keep",`+reality, 1)); err != nil {
 		t.Fatal(err)
 	}
-	account, err := exec.CommandContext(ctx, bin, "api", "inbounduser", "--server="+address(ports[1]), "-tag=keep", "-email=7.alice").Output()
+	sockets, err := filepath.Glob(filepath.Join(dir, "marzgo-*", "api.sock"))
+	if err != nil || len(sockets) != 1 {
+		t.Fatalf("managed sockets: %v, %v", sockets, err)
+	}
+	info, err := os.Stat(filepath.Dir(sockets[0]))
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal("Xray API directory must be private")
+	}
+	endpoint := "unix://" + sockets[0]
+	account, err := exec.CommandContext(ctx, bin, "api", "inbounduser", "--server="+endpoint, "-tag=keep", "-email=7.alice").Output()
 	if err != nil || !bytes.Contains(account, []byte("xtls-rprx-vision")) || !strings.Contains(fetch()[0].GetConfig(), "xtls-rprx-vision") {
 		t.Fatalf("REALITY flow was not published and installed: %s, %v", account, err)
 	}
@@ -205,7 +214,7 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	}
 	for {
 		if pid := readPID(); pid > 0 && pid != oldPID {
-			out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+address(ports[1]), "-tag=new").Output()
+			out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+endpoint, "-tag=new").Output()
 			var count struct{ Count int }
 			if err == nil && json.Unmarshal(out, &count) == nil && count.Count == 1 {
 				break

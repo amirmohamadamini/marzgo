@@ -50,15 +50,10 @@ class XrayConfig(dict):
     def __init__(
         self,
         config: str,
-        api_host: str = "127.0.0.1",
-        api_port: int = 8080,
     ):
         config = commentjson.loads(config)
         if not isinstance(config, dict):
             raise ValueError("Xray config must be a JSON object")
-
-        self.api_host = api_host
-        self.api_port = api_port
 
         super().__init__(config)
 
@@ -70,6 +65,8 @@ class XrayConfig(dict):
         self._apply_api()
 
     def _apply_api(self):
+        if any(key.lower() == "api" and key != "api" for key in self):
+            raise ValueError("use canonical spelling api in the Xray config")
         self["api"] = {
             "services": ["HandlerService", "StatsService", "LoggerService"],
             "tag": "API",
@@ -79,22 +76,6 @@ class XrayConfig(dict):
             self["policy"] = merge_dicts(self.get("policy"), forced_policies)
         else:
             self["policy"] = forced_policies
-        inbound = {
-            "listen": self.api_host,
-            "port": self.api_port,
-            "protocol": "dokodemo-door",
-            "settings": {"address": self.api_host},
-            "tag": "API_INBOUND",
-        }
-        if "inbounds" not in self:
-            self["inbounds"] = []
-        self["inbounds"].insert(0, inbound)
-
-        rule = {"inboundTag": ["API_INBOUND"], "outboundTag": "API", "type": "field"}
-
-        if "routing" not in self:
-            self["routing"] = {"rules": []}
-        self["routing"]["rules"].insert(0, rule)
 
     def _resolve_inbounds(self):
         for inbound in self["inbounds"]:

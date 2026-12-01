@@ -63,7 +63,7 @@ func TestTLSPreflight(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := fmt.Sprintf(`{"inbounds":[{"streamSettings":{"security":"tls","tlsSettings":{"certificates":[%s]}}}]}`, pair)
-			cfg, err := runtimeConfig([]byte(source), "127.0.0.1:5678")
+			cfg, err := runtimeConfig([]byte(source), "/tmp/test/api.sock")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +102,7 @@ func TestManagedTLSRotation(t *testing.T) {
 		listeners[i] = l
 		defer l.Close()
 	}
-	api, address := listeners[0].Addr().String(), listeners[1].Addr().String()
+	api, address := filepath.Join(dir, "api.sock"), listeners[1].Addr().String()
 	source := fmt.Sprintf(`{"inbounds":[{"tag":"vpn","protocol":"vless","listen":"127.0.0.1","port":%d,"settings":{"decryption":"none"},"streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"certificateFile":%q,"keyFile":%q}]}}}]}`, listeners[1].Addr().(*net.TCPAddr).Port, filepath.Base(certPath), filepath.Base(keyPath))
 	path := filepath.Join(dir, "core.json")
 	write(path, []byte(source))

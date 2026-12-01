@@ -5,11 +5,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+from marznode.backends.xray._config import XrayConfig
 from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.storage.memory import MemoryStorage
 
 
 class XrayLifecycleTest(unittest.IsolatedAsyncioTestCase):
+    def test_api_has_only_one_canonical_source_field(self):
+        with self.assertRaisesRegex(ValueError, "canonical spelling api"):
+            XrayConfig('{"api":{},"API":{},"inbounds":[]}')
+
     async def test_restarts_with_unread_logs_and_stays_down_on_explicit_stop(self):
         create_process = asyncio.create_subprocess_exec
 
@@ -49,12 +54,17 @@ class XrayLifecycleTest(unittest.IsolatedAsyncioTestCase):
             with backend._runner.get_logs_stm():
                 try:
                     await asyncio.wait_for(backend.start(), timeout=2)
+                    socket = Path(backend._config["api"]["listen"])
+                    self.assertTrue(socket.is_absolute())
+                    self.assertEqual(socket.parent.stat().st_mode & 0o777, 0o700)
+                    self.assertFalse(backend._config["inbounds"])
                     process = backend._runner._process
                     process.kill()
 
                     await asyncio.wait_for(restored.wait(), timeout=2)
                     self.assertIsNot(backend._runner._process, process)
                     self.assertTrue(backend.running)
+                    self.assertFalse(socket.parent.exists())
                     restored.clear()
                     await backend.stop()
 

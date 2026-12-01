@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,7 +25,6 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
-	"marzgo/internal/discovery"
 	"marzgo/internal/panel"
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/xray"
@@ -97,30 +97,6 @@ func transport(check bool) ([]grpc.ServerOption, error) {
 	return []grpc.ServerOption{grpc.Creds(credentials)}, nil
 }
 
-func managementAddress(source []byte, check bool) (string, error) {
-	if address := os.Getenv("XRAY_API_ADDRESS"); address != "" {
-		return address, nil // PrepareManaged validates the loopback IP and port.
-	}
-	config, err := discovery.DecodeSource(source)
-	if err != nil {
-		return "", err
-	}
-	api, _ := config["api"].(map[string]any)
-	if listen, _ := api["listen"].(string); listen != "" {
-		return listen, nil
-	}
-	// Xray's config test only parses this address. Do not reserve a port
-	// during preflight, which may run alongside the active node.
-	if check {
-		return "127.0.0.1:1", nil
-	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	return listener.Addr().String(), listener.Close()
-}
-
 func run(ctx context.Context, check bool) error {
 	started := time.Now()
 	debug, err := envBool("DEBUG", false)
@@ -171,11 +147,15 @@ func run(ctx context.Context, check bool) error {
 	if err != nil {
 		return err
 	}
-	api, err := managementAddress(source, check)
+	if os.Getenv("XRAY_API_ADDRESS") != "" {
+		slog.Warn("XRAY_API_ADDRESS is obsolete; using a private Unix socket")
+	}
+	socketDir, err := os.MkdirTemp("", "marzgo-")
 	if err != nil {
 		return err
 	}
-	backend, err := xray.PrepareManaged(ctx, binary, path, api, env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(version[1]))
+	defer os.RemoveAll(socketDir)
+	backend, err := xray.PrepareManaged(ctx, binary, path, filepath.Join(socketDir, "api.sock"), env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(version[1]))
 	if err != nil {
 		return err
 	}

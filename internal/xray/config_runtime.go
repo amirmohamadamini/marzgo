@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -13,9 +14,8 @@ import (
 // runtimeConfig adds the private management listener and traffic counters to
 // the process config. The panel continues to read and edit the original bytes.
 func runtimeConfig(source []byte, address string) (map[string]any, error) {
-	endpoint, err := netip.ParseAddrPort(address)
-	if err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
-		return nil, errors.New("Xray management requires a loopback IP and port")
+	if !filepath.IsAbs(address) || strings.ContainsAny(address, ",\x00") {
+		return nil, errors.New("Xray management requires an absolute Unix socket path")
 	}
 	cfg, err := discovery.DecodeSource(source)
 	if err != nil {
@@ -33,8 +33,14 @@ func runtimeConfig(source []byte, address string) (map[string]any, error) {
 	if err := requireSpelling(api, "listen", "tag", "services"); err != nil {
 		return nil, err
 	}
-	if listen, exists := api["listen"]; exists && listen != address {
-		return nil, errors.New("Xray API listener differs from the managed endpoint")
+	// Accept legacy loopback settings in the saved source during migration.
+	// The supervised process always receives our private socket instead.
+	if listen, exists := api["listen"]; exists {
+		value, ok := listen.(string)
+		endpoint, err := netip.ParseAddrPort(value)
+		if !ok || err != nil || !endpoint.Addr().IsLoopback() || endpoint.Port() == 0 {
+			return nil, errors.New("unsupported Xray api.listen; remove it from the source")
+		}
 	}
 	api["listen"] = address
 	if _, exists := api["tag"]; !exists {

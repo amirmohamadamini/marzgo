@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from grpclib.exceptions import StreamTerminatedError
 
@@ -15,7 +17,6 @@ from marznode.config import XRAY_RESTART_ON_FAILURE, XRAY_RESTART_ON_FAILURE_INT
 from marznode.models import User, Inbound
 from marznode.storage import BaseStorage
 from marznode.utils.config_file import write_config
-from marznode.utils.network import find_free_port
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class XrayBackend(VPNBackend):
         self._inbound_tags = set()
         self._inbounds = list()
         self._api = None
+        self._socket_dir = None
         self._runner = XrayCore(executable_path, assets_path)
         self._storage = storage
         self._config_path = config_path
@@ -90,7 +92,7 @@ class XrayBackend(VPNBackend):
                         delay = min(30, max(1, 2 * delay))
 
     def _prepare(self, text):
-        cfg = XrayConfig(text, api_port=find_free_port())
+        cfg = XrayConfig(text)
         inbounds = cfg.list_inbounds()
         self._storage.validate_inbounds(self, inbounds)
         return cfg, inbounds
@@ -106,16 +108,28 @@ class XrayBackend(VPNBackend):
             raise RuntimeError("Xray exited before its management API became ready")
 
     async def _launch(self, cfg):
-        api = XrayAPI("127.0.0.1", cfg.api_port)
+        # A fresh owner-only directory also isolates a replacement from any
+        # stale socket left behind when the previous core was killed.
+        socket_dir = TemporaryDirectory(prefix="marznode-")
+        path = str(Path(socket_dir.name, "api.sock"))
+        if "," in path:
+            socket_dir.cleanup()
+            raise ValueError("the temporary directory for the Xray API cannot contain a comma")
+        cfg["api"]["listen"] = path
+        api = XrayAPI(path=path)
         try:
             await self._runner.start(cfg)
             await self._wait_ready(api)
         except BaseException:
             api.close()
             await self._runner.stop()
+            socket_dir.cleanup()
             raise
         if self._api is not None:
             self._api.close()
+        if self._socket_dir is not None:
+            self._socket_dir.cleanup()
+        self._socket_dir = socket_dir
         self._api = api
         self._config = cfg
         logger.info("Xray %s management API ready", self.version)
@@ -150,6 +164,9 @@ class XrayBackend(VPNBackend):
             if self._api is not None:
                 self._api.close()
                 self._api = None
+            if self._socket_dir is not None:
+                self._socket_dir.cleanup()
+                self._socket_dir = None
             self._register([])
 
     async def restart(self, backend_config: str | None):

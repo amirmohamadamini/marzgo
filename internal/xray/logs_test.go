@@ -23,7 +23,7 @@ func TestConfigTestOutputIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	const source = `{"inbounds":[{"protocol":"vless","tag":"vpn"}],"fixture":"private config field"}`
-	m := &Managed{path: filepath.Join(dir, "config.json"), binary: checker, address: "127.0.0.1:8080",
+	m := &Managed{path: filepath.Join(dir, "config.json"), binary: checker, address: filepath.Join(dir, "api.sock"),
 		Client: &Client{profiles: map[string]discovery.AccountProfile{"vpn": {Protocol: "vless"}}}}
 	if _, err := m.prepare(t.Context(), source); err != nil {
 		t.Fatal(err)

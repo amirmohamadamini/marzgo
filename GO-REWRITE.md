@@ -94,7 +94,7 @@ The live panel fixture measures both directions of fresh VLESS traffic and compa
 
 The panel allows five seconds for the entire save, including the Xray restart, backend discovery, database update and subsequent complete user snapshot. A panel timeout can occur after Xray accepted the candidate. Inspect the active config and test a fresh client connection when diagnosing one.
 
-The Go node parses the original source and derives both panel discovery and protocol-specific account profiles for each generation. It injects its private loopback API and usage counters into the process configuration. The panel reads back the saved source. A config save can change transport settings, add or retire tags, and change the protocol on an existing tag.
+The Go node parses the original source and derives both panel discovery and protocol-specific account profiles for each generation. It injects its private Unix-socket API and usage counters into the process configuration. The panel reads back the saved source. A config save can change transport settings, add or retire tags, and change the protocol on an existing tag.
 
 Each generation snapshots its TLS certificate and key material during preflight where applicable. When renewing files at the same mounted paths, restart Xray from the panel. A failed launch or user replay attempts to restore the last working runtime and its users.
 

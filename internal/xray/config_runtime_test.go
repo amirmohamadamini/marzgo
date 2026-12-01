@@ -8,8 +8,8 @@ import (
 )
 
 func TestRuntimeConfigKeepsPanelSettings(t *testing.T) {
-	const address = "127.0.0.1:49001"
-	source := []byte(`{"policy":{"levels":{"0":{"handshake":9,"statsUserUplink":false},"7":{"connIdle":500}}},"api":{"tag":"panel","services":["LoggerService","HandlerService"]},"routing":{"large":9007199254740993}}`)
+	const address = "/tmp/test/api.sock"
+	source := []byte(`{"policy":{"levels":{"0":{"handshake":9,"statsUserUplink":false},"7":{"connIdle":500}}},"api":{"listen":"127.0.0.1:49001","tag":"panel","services":["LoggerService","HandlerService"]},"routing":{"large":9007199254740993}}`)
 	fields, err := runtimeConfig(source, address)
 	if err != nil {
 		t.Fatal(err)
@@ -41,11 +41,11 @@ func TestRuntimeConfigKeepsPanelSettings(t *testing.T) {
 
 func TestRuntimeConfigRejectsIncompatibleInputs(t *testing.T) {
 	for _, source := range []string{`{}{}`, `null`, `[]`, `{"Api":{}}`, `{"api":{"Listen":"0.0.0.0:99"}}`, `{"api":{"listen":"0.0.0.0:99"}}`, `{"api":{"services":[{}]}}`, `{"policy":{"levels":[]}}`} {
-		if _, err := runtimeConfig([]byte(source), "127.0.0.1:9999"); err == nil {
+		if _, err := runtimeConfig([]byte(source), "/tmp/test/api.sock"); err == nil {
 			t.Fatalf("accepted %s", source)
 		}
 	}
-	for _, address := range []string{"0.0.0.0:9999", "[::]:9999", "127.0.0.1:0"} {
+	for _, address := range []string{"0.0.0.0:9999", "127.0.0.1:8080", "@abstract", "[::]:9999", "127.0.0.1:0"} {
 		if _, err := runtimeConfig([]byte("{}"), address); err == nil {
 			t.Fatalf("accepted API address %q", address)
 		}

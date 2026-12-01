@@ -42,7 +42,7 @@ func TestPanelConfigEdit(t *testing.T) {
 				defer l.Close()
 				ports = append(ports, l)
 			}
-			api := ports[0].Addr().String()
+			api := filepath.Join(dir, "api.sock")
 
 			var inbounds []json.RawMessage
 			for i, l := range ports[1:] {
@@ -76,7 +76,7 @@ func TestPanelConfigEdit(t *testing.T) {
 			defer srv.Close()
 			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
 			defer stop()
-			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(addr.Port), origin.Listener.Addr().String(), api, bin)
+			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(addr.Port), origin.Listener.Addr().String(), "unix://"+api, bin)
 			cmd.Dir = dir
 			var diagnostics bytes.Buffer
 			cmd.Stderr = &diagnostics

@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,7 +81,7 @@ func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm,
 	if err != nil {
 		return nil, err
 	}
-	m.Client, err = New(address, algorithm, m.generation.profiles)
+	m.Client, err = New("unix://"+address, algorithm, m.generation.profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -186,12 +185,9 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 }
 
 func (m *Managed) launch(ctx context.Context, cfg []byte) error {
-	// Prevent a ready response from an already running, separately owned core.
-	listener, err := net.Listen("tcp", m.address)
-	if err != nil {
-		return fmt.Errorf("reserve Xray management address: %w", err)
-	}
-	if err := listener.Close(); err != nil {
+	// A killed child can leave a stale socket. This private directory
+	// belongs to this supervisor, and the previous child has exited.
+	if err := os.Remove(m.address); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	cmd := exec.Command(m.binary, "run", "-config", "stdin:")

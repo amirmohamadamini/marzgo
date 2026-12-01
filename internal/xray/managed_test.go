@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestManagedReadinessAndPortOwnership(t *testing.T) {
+func TestManagedReadiness(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	binary := filepath.Join(dir, "xray")
@@ -24,21 +24,7 @@ func TestManagedReadinessAndPortOwnership(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"inbounds":[{"protocol":"vless","tag":"vpn","port":50123,"settings":{"decryption":"none"}}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	api := l.Addr().String()
-
-	if m, err := StartManaged(t.Context(), binary, path, api, "plain", ""); err == nil {
-		m.Close()
-		t.Fatal("started on an occupied management address")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "launched")); !os.IsNotExist(err) {
-		t.Fatalf("unexpected launch on occupied address: %v", err)
-	}
-	l.Close()
+	api := filepath.Join(dir, "api.sock")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if m, err := StartManaged(ctx, binary, path, api, "plain", ""); !errors.Is(err, context.DeadlineExceeded) {
@@ -93,7 +79,7 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 	if err := os.WriteFile(path, []byte(source), 0640); err != nil {
 		t.Fatal(err)
 	}
-	api := listeners[0].Addr().String()
+	api := filepath.Join(filepath.Dir(path), "api.sock")
 	for _, l := range listeners {
 		l.Close()
 	}
