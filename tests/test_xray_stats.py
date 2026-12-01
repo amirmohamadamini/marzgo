@@ -29,18 +29,18 @@ class XrayStatsTest(unittest.IsolatedAsyncioTestCase):
             ("user>>>7.user.name>>>traffic>>>downlink", 12),
             ("user>>>5.zero>>>traffic>>>uplink", 0),
             ("user>>>7.user.name>>>traffic>>>uplink", 4),
-            ("user>>>8>>>traffic>>>direction", -1),
+            ("user>>>8>>>traffic>>>direction", 1),
             ("user>>>7.other>>>traffic>>>uplink", 2),
         ):
             self.query.return_value.stat.add(name=name, value=count)
 
-        self.assertEqual(await self.backend.get_usages(), {7: 18, 5: 0, 8: -1})
+        self.assertEqual(await self.backend.get_usages(), {7: 18, 5: 0, 8: 1})
         self.query.assert_awaited_once_with(
             command_pb2.QueryStatsRequest(pattern="user>>>", reset=True)
         )
         self.query.reset_mock()
         self.assertEqual(
-            await self.backend.get_usages(reset=False), {7: 18, 5: 0, 8: -1}
+            await self.backend.get_usages(reset=False), {7: 18, 5: 0, 8: 1}
         )
         self.query.assert_awaited_once_with(
             command_pb2.QueryStatsRequest(pattern="user>>>", reset=False)
@@ -65,16 +65,24 @@ class XrayStatsTest(unittest.IsolatedAsyncioTestCase):
                     command_pb2.QueryStatsRequest(pattern=f"{kind}>>>example>>>", reset=True)
                 )
 
-    async def test_reports_name_errors_before_invalid_user_ids(self):
+    async def test_bad_rows_do_not_discard_valid_reset_counters(self):
         response = self.query.return_value = command_pb2.QueryStatsResponse()
-        response.stat.add(name="user>>>bad.uid>>>traffic>>>uplink", value=1)
-
-        with self.assertRaisesRegex(ValueError, "invalid literal for int"):
-            await self.backend.get_usages()
-
-        response.stat.add(name="user>>>7.extra>>>separator>>>traffic>>>uplink", value=2)
-        with self.assertRaisesRegex(ValueError, "too many values to unpack"):
-            await self.backend.get_usages()
+        for name, value in (
+            ("user>>>7.ok>>>traffic>>>uplink", 3),
+            ("user>>>static>>>traffic>>>uplink", 2),
+            ("user>>>7.extra>>>separator>>>traffic>>>uplink", 5),
+            ("user>>>4294967296.large>>>traffic>>>uplink", 7),
+            ("user>>>8.negative>>>traffic>>>uplink", -1),
+            ("user>>>7.ok>>>traffic>>>downlink", 11),
+        ):
+            response.stat.add(name=name, value=value)
+        with self.assertLogs("marznode.backends.xray.api.stats", level="WARNING") as logs:
+            self.assertEqual(await self.backend.get_usages(), {7: 14})
+        self.assertIn("3 counters, 1 totals", logs.output[0])
+        self.assertNotIn("static", logs.output[0])
+        self.query.assert_awaited_once_with(
+            command_pb2.QueryStatsRequest(pattern="user>>>", reset=True)
+        )
 
     async def test_preserves_grpc_error_mapping(self):
         self.query.side_effect = error = GRPCError(Status.UNAVAILABLE, "core offline")

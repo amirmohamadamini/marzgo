@@ -3,8 +3,8 @@ from collections import defaultdict
 
 import commentjson
 
-from marznode.config import XRAY_EXECUTABLE_PATH, XRAY_VLESS_REALITY_FLOW, DEBUG
-from ._utils import get_x25519
+from marznode.config import XRAY_VLESS_REALITY_FLOW
+from ._utils import reality_public_key
 from ...models import Inbound
 from ...storage import BaseStorage
 
@@ -144,10 +144,7 @@ class XrayConfig(dict):
                     if inbound["protocol"] == "vless" and transport_map[net] == "tcp":
                         settings["flow"] = XRAY_VLESS_REALITY_FLOW
 
-                    pvk = tls_settings.get("privateKey")
-
-                    x25519 = get_x25519(XRAY_EXECUTABLE_PATH, pvk)
-                    settings["pbk"] = x25519["public_key"]
+                    settings["pbk"] = reality_public_key(tls_settings.get("privateKey"))
 
                     settings["sid"] = tls_settings.get("shortIds", [""])[0]
 
@@ -204,7 +201,4 @@ class XrayConfig(dict):
         ]
 
     def to_json(self, **json_kwargs):
-        if DEBUG:
-            with open('xray_config_debug.json', 'w') as f:
-                f.write(json.dumps(self, indent=4))
         return json.dumps(self, **json_kwargs)

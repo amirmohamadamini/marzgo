@@ -9,7 +9,6 @@ from grpclib.exceptions import StreamTerminatedError
 
 from marznode.backends.abstract_backend import VPNBackend
 from marznode.backends.xray.api.exceptions import (
-    EmailExistsError,
     EmailNotFoundError,
     XConnectionError,
     XrayError,
@@ -105,14 +104,7 @@ class UserSync:
         email = f"{user.id}.{user.username}"
         try:
             if present:
-                try:
-                    await backend.add_user(user, inbound)
-                except EmailExistsError as error:
-                    if not retry or error.email != email:
-                        raise
-                    # Xray confirms the email but does not report its key.
-                    await backend.remove_user(user, inbound)
-                    await backend.add_user(user, inbound)
+                await backend.add_user(user, inbound)
             else:
                 try:
                     await backend.remove_user(user, inbound)
@@ -160,7 +152,7 @@ class UserSync:
             else:
                 account, inbound = stored, current[tag]
             same_account = account.username == user.username and account.key == user.key
-            if tag in desired and same_account:
+            if tag in desired and same_account and tag not in pending:
                 continue
             error = await self._apply(account, inbound, False)
             if error is not None:

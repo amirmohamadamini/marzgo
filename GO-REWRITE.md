@@ -104,7 +104,7 @@ The integration fixture runs the upstream config-save route handler, both panel 
 
 An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. A healthy Xray instance also stays in service while a user's desired state is unresolved, since replacing it would require replaying that same unresolved change on both the candidate and rollback generations.
 
-Config reads show the source currently on disk. After an external edit, fetch the file again before saving a correction from the panel. Xray resolves relative certificate and log paths from the node process’s working directory. Go’s `DEBUG` setting controls logging verbosity. The Python reference also writes a runtime configuration file in debug mode.
+Config reads show the source currently on disk. After an external edit, fetch the file again before saving a correction from the panel. Xray resolves relative certificate and log paths from the node process’s working directory. Go’s `DEBUG` setting controls logging verbosity.
 
 With `XRAY_BIN` set, `go test -race -count=1 -v ./integration -run '^TestStandaloneInventoryAndRecovery$'` exercises changes to live tags, ports and VLESS flow. The fixture forces a candidate replay failure, verifies proxy access on the restored generation, then commits a replacement. It inspects the Vision flow installed inside Xray, disconnects the only panel client and kills the child. Fresh connections on both retained memberships must succeed after automatic recovery.
 

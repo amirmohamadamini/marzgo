@@ -63,7 +63,7 @@ func sumUsage(stats []*wire.Stat) map[uint32]uint64 {
 			invalidTotals++
 		}
 	}
-	// Unlike the Python collector, preserve attributable traffic when unmanaged
+	// Preserve attributable traffic when unmanaged
 	// accounts share the core. The query has already reset the valid counters.
 	if skipped != 0 || invalidTotals != 0 {
 		slog.Warn("skipped unreportable Xray usage", "invalid_counters", skipped, "out_of_range_totals", invalidTotals)

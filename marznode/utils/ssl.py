@@ -1,6 +1,8 @@
 """utilities for ssl key generation and context creation"""
 
+import os
 import ssl
+import stat
 
 from OpenSSL import crypto
 
@@ -32,12 +34,14 @@ def generate_keypair(key_path: str, cert_path: str) -> None:
     :param cert_path:
     :return: nothing
     """
+    if os.path.lexists(key_path) or os.path.lexists(cert_path):
+        raise FileExistsError("Incomplete management identity: restore the matching certificate and key")
     key, cert = generate_random_certificate()
 
-    with open(key_path, "w", encoding="utf-8") as file:
+    with open(key_path, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
         file.write(key)
 
-    with open(cert_path, "w", encoding="utf-8") as file:
+    with open(cert_path, "x", encoding="utf-8") as file:
         file.write(cert)
 
 
@@ -51,6 +55,8 @@ def create_secure_context(
     :param trusted: path to client certificate
     :return: a ssl context
     """
+    if stat.S_IMODE(os.stat(server_key).st_mode) & 0o077:
+        raise PermissionError("Management private key permits group or other access; set mode 0600")
     ctx = ssl.create_default_context(
         ssl.Purpose.CLIENT_AUTH,
         cafile=trusted,

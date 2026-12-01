@@ -390,6 +390,26 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         await self.sync("first", user=renamed)
         await self.assert_credentials(renamed)
 
+    async def test_uncertain_shadowsocks_add_is_removed_before_retry(self):
+        inbound = self.inbounds["first"]
+        inbound.protocol = "shadowsocks"
+        members = []
+        async def add(tag, account):
+            members.append((tag, account.email))
+            self.api.reply()
+
+        async def remove(tag, email):
+            members.remove((tag, email))
+
+        self.api.add_inbound_user = add
+        self.api.remove_inbound_user = remove
+        self.api.lose_next_reply = True
+        await self.sync("first")
+        await self.sync("first")
+        self.assertEqual(members, [("first", "1.tester")])
+        await self.sync()
+        self.assertEqual(members, [])
+
     async def test_sync_updates_key_after_lost_add_reply(self):
         self.api.lose_next_reply = True
         await self.sync("first")

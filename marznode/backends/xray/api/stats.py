@@ -1,6 +1,7 @@
 """Construct types and a class for getting statistics from Xray-core"""
 
 # pylint: disable=E1101
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -122,17 +123,26 @@ class Stats(XrayAPIBase):
         """Sum all user counters by the numeric ID in their Xray email."""
         response = await self._query_stats_response("user>>>", reset=reset)
         usages = defaultdict(int)
-        counters = iter(response.stat)
-        for stat in counters:
-            _, email, _, _ = stat.name.split(">>>")
+        skipped = 0
+        for stat in response.stat:
             try:
-                uid = int(email.split(".", 1)[0])
+                kind, email, _, _ = stat.name.split(">>>")
+                uid = int(email.partition(".")[0])
             except ValueError:
-                # Validate all counter names before propagating an invalid ID.
-                for remaining in counters:
-                    _, _, _, _ = remaining.name.split(">>>")
-                raise
+                skipped += 1
+                continue
+            if kind != "user" or not 0 <= uid < 2**32:
+                skipped += 1
+                continue
             usages[uid] += stat.value
+        invalid_totals = [uid for uid, total in usages.items() if not 0 <= total < 2**64]
+        for uid in invalid_totals:
+            del usages[uid]
+        if skipped or invalid_totals:
+            logging.getLogger(__name__).warning(
+                "Skipped unreportable Xray usage: %d counters, %d totals",
+                skipped, len(invalid_totals),
+            )
         return usages
 
     async def get_inbounds_stats(self, reset: bool = False) -> list[StatResponse]:
