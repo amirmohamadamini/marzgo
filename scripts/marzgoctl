@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+
+usage() {
+    cat <<'HELP'
+Run from your Marzgo checkout:
+
+  scripts/marzgoctl init DATA_DIR XRAY_CONFIG PANEL_CERT
+  scripts/marzgoctl check [docker compose global options]
+  scripts/marzgoctl start [docker compose global options]
+
+init copies the Xray source and public panel PEM into a new data directory.
+Set MARZGO_DATA_DIR in your Compose environment if you choose a custom path.
+check builds the image and runs preflight while the existing node can serve.
+start checks the built image and starts only the marznode service.
+Use the same Compose project, env file and override files for both commands.
+HELP
+}
+
+case "${1:-}" in
+    init)
+        shift
+        if [ "$#" -ne 3 ]; then usage >&2; exit 2; fi
+        data_dir=$1
+        config=$2
+        cert=$3
+        case "$data_dir" in /*) ;; *) echo 'Use an absolute data directory path.' >&2; exit 2 ;; esac
+        for input in "$config" "$cert"; do
+            if [ ! -f "$input" ] || [ ! -r "$input" ] || [ ! -s "$input" ]; then
+                echo "Missing, empty or unreadable input: $input" >&2
+                exit 1
+            fi
+        done
+        if ! grep -Eq -- '^-----BEGIN CERTIFICATE-----[[:space:]]*$' "$cert" ||
+           grep -Eq -- '-----BEGIN .*PRIVATE KEY-----' "$cert"; then
+            echo 'Supply the public panel certificate in PEM format.' >&2
+            exit 1
+        fi
+        umask 077
+        mkdir -- "$data_dir"
+        if ! install -m 0600 -- "$config" "$data_dir/xray_config.json" ||
+           ! install -m 0600 -- "$cert" "$data_dir/client.pem"; then
+            rm -f -- "$data_dir/xray_config.json" "$data_dir/client.pem"
+            rmdir -- "$data_dir"
+            exit 1
+        fi
+        echo "Prepared $data_dir"
+        ;;
+    check|start)
+        action=$1
+        shift
+        if [ "$action" = check ]; then
+            docker compose "$@" build marznode
+        fi
+        docker compose "$@" run --rm --no-deps marznode -check
+        if [ "$action" = start ]; then
+            docker compose "$@" up -d --no-build --no-deps marznode
+        fi
+        ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

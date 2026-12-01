@@ -60,11 +60,13 @@ jobs:
           compose=(docker compose -p marzgo-ci)
           if [[ "$RUNTIME" == python ]]; then compose+=(-f compose.python.yml); fi
           trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
-          "${compose[@]}" build
           if [[ "$RUNTIME" == go ]]; then
-            "${compose[@]}" run --rm --no-deps marznode -check
+            ./scripts/marzgoctl check -p marzgo-ci
+            ./scripts/marzgoctl start -p marzgo-ci
+          else
+            "${compose[@]}" build
+            "${compose[@]}" up --no-build -d
           fi
-          "${compose[@]}" up --no-build -d
           executable=$("${compose[@]}" exec -T marznode readlink /proc/1/exe)
           if [[ "$RUNTIME" == go ]]; then
             test "$executable" = /usr/local/bin/marzgo
