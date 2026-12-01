@@ -26,7 +26,7 @@ func (s *testLogStream) Send(line *wire.LogLine) error {
 
 func TestStreamBackendLogs(t *testing.T) {
 	b := &lifecycleBackend{}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestIdleLogStreamEndsOnServerClose(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}

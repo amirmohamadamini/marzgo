@@ -16,7 +16,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/reconcile"
@@ -26,7 +25,7 @@ import (
 // Server serves the current inventory and user state of its running backend.
 type Server struct {
 	wire.UnimplementedMarzServiceServer
-	inventory *wire.BackendsResponse
+	name      string
 	users     *reconcile.Reconciler
 	backend   Backend
 	ctx       context.Context
@@ -39,43 +38,42 @@ type Server struct {
 type Backend interface {
 	reconcile.Backend
 	Usage(context.Context) (map[uint32]uint64, error)
+	// Inventory returns a caller-owned snapshot of the active generation.
+	Inventory() *wire.Backend
+	ReadConfig() (string, error)
+	Running() bool
+	StreamLogs(context.Context, bool, func(string) error) error
+	Restart(context.Context, string, func([]string) error) error
+	Exited() <-chan struct{}
 }
 
-// New uses the same explicit inventory for discovery and user validation.
-func New(backend Backend, inventory []*wire.Backend) (*Server, error) {
-	if backend == nil || len(inventory) == 0 {
-		return nil, errors.New("panel requires a backend and its inventory")
+func New(backend Backend) (*Server, error) {
+	if backend == nil {
+		return nil, errors.New("panel requires a backend")
 	}
-	if b, managed := backend.(managedBackend); managed && (len(inventory) != 1 || !proto.Equal(inventory[0], b.Inventory())) {
-		return nil, errors.New("a managed backend requires its active inventory")
+	item := backend.Inventory()
+	if item.GetName() == "" {
+		return nil, errors.New("panel requires a named backend")
 	}
-	names := make(map[string]bool, len(inventory))
 	tags := make(map[string]struct{})
-	for _, item := range inventory {
-		name := item.GetName()
-		if name == "" || names[name] {
-			return nil, fmt.Errorf("empty or duplicate backend name %q", name)
+	for _, inbound := range item.Inbounds {
+		tag := inbound.GetTag()
+		if _, exists := tags[tag]; tag == "" || exists {
+			return nil, fmt.Errorf("empty or duplicate inbound tag %q", tag)
 		}
-		names[name] = true
-		for _, inbound := range item.Inbounds {
-			tag := inbound.GetTag()
-			if _, exists := tags[tag]; tag == "" || exists {
-				return nil, fmt.Errorf("empty or duplicate inbound tag %q", tag)
-			}
-			// The panel indexes the exact, case-sensitive "protocol" key
-			// when it creates or updates the tag in its database.
-			var fields map[string]json.RawMessage
-			var protocol string
-			if json.Unmarshal([]byte(inbound.GetConfig()), &fields) != nil ||
-				json.Unmarshal(fields["protocol"], &protocol) != nil || protocol == "" {
-				return nil, fmt.Errorf("inbound %q requires a JSON config with a protocol", tag)
-			}
-			tags[tag] = struct{}{}
+		// The panel indexes the exact, case-sensitive "protocol" key
+		// when it creates or updates the tag in its database.
+		var fields map[string]json.RawMessage
+		var protocol string
+		if json.Unmarshal([]byte(inbound.GetConfig()), &fields) != nil ||
+			json.Unmarshal(fields["protocol"], &protocol) != nil || protocol == "" {
+			return nil, fmt.Errorf("inbound %q requires a JSON config with a protocol", tag)
 		}
+		tags[tag] = struct{}{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		inventory: proto.CloneOf(&wire.BackendsResponse{Backends: inventory}),
+		name:      item.GetName(),
 		users:     reconcile.New(backend, tags),
 		backend:   backend,
 		ctx:       ctx,
@@ -95,10 +93,7 @@ func (s *Server) Close() {
 }
 
 func (s *Server) FetchBackends(context.Context, *wire.Empty) (*wire.BackendsResponse, error) {
-	if b, ok := s.backend.(managedBackend); ok {
-		return &wire.BackendsResponse{Backends: []*wire.Backend{b.Inventory()}}, nil
-	}
-	return proto.CloneOf(s.inventory), nil
+	return &wire.BackendsResponse{Backends: []*wire.Backend{s.backend.Inventory()}}, nil
 }
 
 // target preserves the proto3 defaults, including the default User when absent.

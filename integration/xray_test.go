@@ -193,23 +193,39 @@ func xrayUserCount(t *testing.T, ctx context.Context, bin, api string) int {
 	return result.Count
 }
 
-func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, inbound, inboundConfig string) {
+// Keep listeners open until the caller is ready to hand the ports to its child.
+func reservePorts(t *testing.T, count int) ([]int, func()) {
 	t.Helper()
-	// Reserve distinct ports until both are selected.
-	listeners := make([]net.Listener, 0, 2)
-	for i := 0; i < 2; i++ {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
+	var listeners []net.Listener
+	var ports []int
+	release := func() {
+		for _, listener := range listeners {
+			listener.Close()
+		}
+		listeners = nil
+	}
+	t.Cleanup(release)
+	for range count {
+		listener, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		listeners = append(listeners, l)
+		listeners = append(listeners, listener)
+		ports = append(ports, listener.Addr().(*net.TCPAddr).Port)
 	}
-	api, inbound = listeners[0].Addr().String(), listeners[1].Addr().String()
+	return ports, release
+}
+
+func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, inbound, inboundConfig string) {
+	t.Helper()
+	ports, release := reservePorts(t, 2)
+	api = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
+	inbound = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))
 	settings := `{"clients":[]}`
 	if protocol == "vless" {
 		settings = `{"clients":[],"decryption":"none"}`
 	}
-	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":%q,"settings":%s}`, listeners[1].Addr().(*net.TCPAddr).Port, protocol, settings)
+	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":%q,"settings":%s}`, ports[1], protocol, settings)
 	config := fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
 		"api":{"tag":"api","listen":%q,"services":["HandlerService","StatsService"]},
@@ -218,9 +234,7 @@ func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, 
 		"inbounds":[%s],
 		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}]
 	}`, api, inboundConfig, targetPort)
-	for _, l := range listeners {
-		l.Close()
-	}
+	release()
 	path := filepath.Join(t.TempDir(), "server.json")
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)

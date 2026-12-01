@@ -7,7 +7,6 @@ from tempfile import TemporaryDirectory
 
 from grpclib.exceptions import StreamTerminatedError
 
-from marznode.backends.abstract_backend import VPNBackend
 from marznode.backends.xray._config import XrayConfig
 from marznode.backends.xray._runner import XrayCore
 from marznode.backends.xray.api import XrayAPI
@@ -15,13 +14,13 @@ from marznode.backends.xray.api.exceptions import XConnectionError
 from marznode.backends.xray.api.types.account import accounts_map
 from marznode.config import XRAY_RESTART_ON_FAILURE, XRAY_RESTART_ON_FAILURE_INTERVAL
 from marznode.models import User, Inbound
-from marznode.storage import BaseStorage
+from marznode.storage import MemoryStorage
 from marznode.utils.config_file import write_config
 
 logger = logging.getLogger(__name__)
 
 
-class XrayBackend(VPNBackend):
+class XrayBackend:
     backend_type = "xray"
     config_format = 1
 
@@ -30,7 +29,7 @@ class XrayBackend(VPNBackend):
         executable_path: str,
         assets_path: str,
         config_path: str,
-        storage: BaseStorage,
+        storage: MemoryStorage,
     ):
         self._config = None
         self._inbound_tags = set()

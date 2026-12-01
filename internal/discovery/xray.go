@@ -15,12 +15,8 @@ import (
 
 // Xray describes every tagged inbound the Python node manages, in source
 // order. Return no inventory if a managed entry cannot be described safely.
-func Xray(source []byte, version string) (*wire.Backend, map[string]AccountProfile, error) {
-	cfg, err := DecodeSource(source)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := canonicalKeys(cfg, "inbounds"); err != nil {
+func Xray(cfg map[string]any, version string) (*wire.Backend, map[string]AccountProfile, error) {
+	if err := CanonicalKeys(cfg, "inbounds"); err != nil {
 		return nil, nil, err
 	}
 	inbounds, ok := cfg["inbounds"].([]any)
@@ -51,7 +47,8 @@ func Xray(source []byte, version string) (*wire.Backend, map[string]AccountProfi
 	return backend, profiles, nil
 }
 
-func canonicalKeys(obj map[string]any, names ...string) error {
+// CanonicalKeys rejects alternative capitalizations that Xray would treat as equivalent.
+func CanonicalKeys(obj map[string]any, names ...string) error {
 	for key := range obj {
 		for _, name := range names {
 			if key != name && strings.EqualFold(key, name) {
@@ -64,7 +61,7 @@ func canonicalKeys(obj map[string]any, names ...string) error {
 
 func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountProfile, error) {
 	var profile AccountProfile
-	if err := canonicalKeys(in, "tag", "protocol", "port", "settings", "streamSettings"); err != nil {
+	if err := CanonicalKeys(in, "tag", "protocol", "port", "settings", "streamSettings"); err != nil {
 		return nil, profile, err
 	}
 	if _, tagged := in["tag"]; !tagged {
@@ -89,7 +86,7 @@ func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountPr
 	// The panel emits VLESS encryption "none" and classic Shadowsocks
 	// credentials. These server modes require a different subscription.
 	settings, _ := in["settings"].(map[string]any)
-	if err := canonicalKeys(settings, "method", "decryption"); err != nil {
+	if err := CanonicalKeys(settings, "method", "decryption"); err != nil {
 		return nil, profile, err
 	}
 	if protocol == "shadowsocks" {
@@ -138,7 +135,7 @@ func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountPr
 // first one on revoke. Reserve the panel's ID.username namespace so revoking a
 // panel user cannot remove a static credential while leaving the panel user live.
 func checkStaticShadowsocks(settings map[string]any) error {
-	if err := canonicalKeys(settings, "clients", "users", "email"); err != nil {
+	if err := CanonicalKeys(settings, "clients", "users", "email"); err != nil {
 		return err
 	}
 	users, _ := settings["clients"].([]any)
@@ -150,7 +147,7 @@ func checkStaticShadowsocks(settings map[string]any) error {
 	}
 	for _, item := range users {
 		user, _ := item.(map[string]any)
-		if err := canonicalKeys(user, "email"); err != nil {
+		if err := CanonicalKeys(user, "email"); err != nil {
 			return err
 		}
 		email, _ := user["email"].(string)
@@ -214,7 +211,7 @@ func streamFields(value any, fields map[string]any, profile *AccountProfile) err
 	if !ok {
 		return errors.New("streamSettings must be an object")
 	}
-	if err := canonicalKeys(stream, "security", "method", "network", "realitySettings"); err != nil {
+	if err := CanonicalKeys(stream, "security", "method", "network", "realitySettings"); err != nil {
 		return err
 	}
 	net := "tcp"
@@ -261,7 +258,7 @@ func streamFields(value any, fields map[string]any, profile *AccountProfile) err
 		// Match the legacy resolver for the retired h2/h3 transports.
 		keys = []string{net + "Settings"}
 	}
-	if err := canonicalKeys(stream, keys...); err != nil {
+	if err := CanonicalKeys(stream, keys...); err != nil {
 		return err
 	}
 	for _, key := range keys {

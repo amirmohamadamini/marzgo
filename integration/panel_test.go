@@ -15,11 +15,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
 
-	"marzgo/internal/discovery"
 	"marzgo/internal/panel"
-	"marzgo/internal/panel/wire"
+
 	"marzgo/internal/xray"
 )
 
@@ -72,22 +70,29 @@ func TestPanelMembership(t *testing.T) {
 			}))
 			defer origin.Close()
 			port := origin.Listener.Addr().(*net.TCPAddr).Port
-			api, inbound, config := startXray(t, bin, port, "vless")
-			client, err := xray.New(api, "xxh128", map[string]discovery.AccountProfile{"vpn0": {Protocol: "vless"}})
+			dir := t.TempDir()
+			ports, release := reservePorts(t, 1)
+			inboundPort := ports[0]
+			inbound := net.JoinHostPort("127.0.0.1", strconv.Itoa(inboundPort))
+			path := filepath.Join(dir, "xray.json")
+			source := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":"vless","settings":{"clients":[],"decryption":"none"}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}]}`, inboundPort, port)
+			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			socket := filepath.Join(dir, "api.sock")
+			release()
+			managed, err := xray.StartManaged(t.Context(), bin, path, socket, "xxh128", "fixture")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer client.Close()
-			srv, err := panel.New(client, []*wire.Backend{{
-				Name: "xray", Type: proto.String("xray"), Version: proto.String("fixture"),
-				Inbounds: []*wire.Inbound{{Tag: "vpn0", Config: &config}},
-			}})
+			defer managed.Close()
+			api := "unix://" + socket
+			srv, err := panel.New(managed)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer srv.Close()
 
-			dir := t.TempDir()
 			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
 			defer stop()
 			if transport == "grpclib" {

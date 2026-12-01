@@ -14,7 +14,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/zeebo/xxh3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -73,17 +72,29 @@ func validateProfiles(profiles map[string]discovery.AccountProfile) error {
 
 func (c *Client) Close() error { return c.conn.Close() }
 
+func formatUUID(id [16]byte) string {
+	var text [36]byte
+	hex.Encode(text[0:8], id[:4])
+	hex.Encode(text[9:13], id[4:6])
+	hex.Encode(text[14:18], id[6:8])
+	hex.Encode(text[19:23], id[8:10])
+	hex.Encode(text[24:36], id[10:])
+	text[8], text[13], text[18], text[23] = '-', '-', '-', '-'
+	return string(text[:])
+}
+
 // UUID returns the same VMess or VLESS account ID as the Python node for a panel key.
 func UUID(key, algorithm string) (string, error) {
 	switch algorithm {
 	case "xxh128":
-		return uuid.UUID(xxh3.HashString128(key).Bytes()).String(), nil
+		return formatUUID(xxh3.HashString128(key).Bytes()), nil
 	case "plain":
 		key = strings.ReplaceAll(strings.ReplaceAll(key, "urn:", ""), "uuid:", "")
 		key = strings.ReplaceAll(strings.Trim(key, "{}"), "-", "")
 		if len(key) == 32 {
-			if id, err := uuid.Parse(key); err == nil {
-				return id.String(), nil
+			var id [16]byte
+			if _, err := hex.Decode(id[:], []byte(key)); err == nil {
+				return formatUUID(id), nil
 			}
 		}
 		// uuid.UUID also accepts 32-character strings that Python int(s, 16)
@@ -97,9 +108,9 @@ func UUID(key, algorithm string) (string, error) {
 				digits = "0x" + digits
 			}
 			if n, ok := new(big.Int).SetString(digits, 0); ok {
-				var id uuid.UUID
+				var id [16]byte
 				n.FillBytes(id[:])
-				return id.String(), nil
+				return formatUUID(id), nil
 			}
 		}
 		return "", errors.New("invalid plain UUID")

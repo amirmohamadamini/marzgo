@@ -62,7 +62,7 @@ async def main():
         cleanup.push_async_callback(xray.stop)
         await xray.start()
 
-        service = MarzService(storage, {"xray": xray})
+        service = MarzService(storage, xray)
         cleanup.push_async_callback(service.close)
         server = Server([service, Health()])
         if ssl_context is not None:

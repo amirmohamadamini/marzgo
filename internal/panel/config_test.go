@@ -30,16 +30,8 @@ func (b *lifecycleBackend) Restart(ctx context.Context, cfg string, replay func(
 	return b.restart(ctx, cfg, replay)
 }
 
-func TestManagedBackendRequiresOneInventoryEntry(t *testing.T) {
-	items := append(inventory(), &wire.Backend{Name: "other"})
-	if s, err := New(&lifecycleBackend{}, items); err == nil {
-		s.Close()
-		t.Fatal("single managed backend accepted two names")
-	}
-}
-
 func TestNamedBackendLifecycle(t *testing.T) {
-	s, err := New(&lifecycleBackend{}, inventory())
+	s, err := New(&lifecycleBackend{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +60,7 @@ func TestNamedBackendLifecycle(t *testing.T) {
 func TestCanceledRestartFinishesReplayBeforeSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &lifecycleBackend{}
-		s, err := New(b, inventory())
+		s, err := New(b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +114,7 @@ func TestCanceledRestartFinishesReplayBeforeSnapshot(t *testing.T) {
 
 func TestFailedCandidateReplaysDesiredUsersOnRollback(t *testing.T) {
 	b := &lifecycleBackend{}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +153,7 @@ func TestFailedCandidateReplaysDesiredUsersOnRollback(t *testing.T) {
 
 func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
 	b := &lifecycleBackend{testBackend: testBackend{fail: map[uint32]error{2: errors.New("invalid credential")}}}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +184,7 @@ func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
 
 func TestFailedReplayStopsBeforeNextUser(t *testing.T) {
 	b := &lifecycleBackend{}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}

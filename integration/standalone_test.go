@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,20 +43,12 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 				fmt.Fprint(w, r.URL.Path)
 			}))
 			defer origin.Close()
+			reserved, release := reservePorts(t, 1+extraPorts)
 			var ports []string
-			var listeners []net.Listener
-			for range 1 + extraPorts {
-				l, err := net.Listen("tcp4", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer l.Close()
-				listeners = append(listeners, l)
-				ports = append(ports, strconv.Itoa(l.Addr().(*net.TCPAddr).Port))
+			for _, port := range reserved {
+				ports = append(ports, strconv.Itoa(port))
 			}
-			for _, l := range listeners {
-				l.Close()
-			}
+			release()
 
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()

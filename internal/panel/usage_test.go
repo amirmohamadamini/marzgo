@@ -28,7 +28,7 @@ func (b *statsBackend) Usage(ctx context.Context) (map[uint32]uint64, error) { r
 
 func statsServer(t *testing.T, read func(context.Context) (map[uint32]uint64, error)) *Server {
 	t.Helper()
-	s, err := New(&statsBackend{read: read}, inventory())
+	s, err := New(&statsBackend{read: read})
 	if err != nil {
 		t.Fatal(err)
 	}

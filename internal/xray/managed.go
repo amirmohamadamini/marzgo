@@ -156,15 +156,18 @@ type generation struct {
 
 // Each generation keeps both its process input and the derived panel metadata.
 func (m *Managed) prepare(ctx context.Context, source string) (generation, error) {
-	inventory, profiles, err := discovery.Xray([]byte(source), m.version)
+	fields, err := discovery.DecodeSource([]byte(source))
+	if err != nil {
+		return generation{}, err
+	}
+	inventory, profiles, err := discovery.Xray(fields, m.version)
 	if err != nil {
 		return generation{}, err
 	}
 	if err := validateProfiles(profiles); err != nil {
 		return generation{}, err
 	}
-	fields, err := runtimeConfig([]byte(source), m.address)
-	if err != nil {
+	if err := configureRuntime(fields, m.address); err != nil {
 		return generation{}, err
 	}
 	if err := snapshotTLS(fields, profiles); err != nil {

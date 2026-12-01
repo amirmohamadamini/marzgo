@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from grpclib import GRPCError, Status
 from grpclib.exceptions import StreamTerminatedError
 
-from marznode.backends.abstract_backend import VPNBackend
 from marznode.backends.xray.api.exceptions import (
     EmailNotFoundError,
     XConnectionError,
@@ -15,7 +14,7 @@ from marznode.backends.xray.api.exceptions import (
 )
 from marznode.backends.xray.xray_backend import XrayBackend
 from marznode.models import Inbound, User
-from marznode.storage import BaseStorage
+from marznode.storage import MemoryStorage
 
 logger = logging.getLogger(__name__)
 TRANSPORT_ERRORS = (OSError, asyncio.TimeoutError, StreamTerminatedError, XConnectionError)
@@ -25,7 +24,6 @@ RESTORE_ERRORS = TRANSPORT_ERRORS + (XrayError,)
 
 @dataclass
 class UncertainMembership:
-    backend: VPNBackend
     user: User
     inbound: Inbound
 
@@ -34,18 +32,16 @@ class UserSync:
     RETRY_INITIAL_DELAY = 1.0
     RETRY_MAX_DELAY = 30.0
 
-    def __init__(self, storage: BaseStorage, backends: dict[str, VPNBackend]):
+    def __init__(self, storage: MemoryStorage, backend: XrayBackend):
         self.storage = storage
-        self.backends = backends
+        self.backend = backend
         self.lock = asyncio.Lock()
         self.targets: dict[int, tuple[User, list[str]]] = {}
         self.uncertain: dict[int, dict[str, UncertainMembership]] = {}
         self._retry_ids: set[int] = set()
         self._retry_task: asyncio.Task | None = None
         self._closed = False
-        for backend in backends.values():
-            if isinstance(backend, XrayBackend):
-                backend.configure_user_replay(self.lock, self.restore)
+        backend.configure_user_replay(self.lock, self.restore)
 
     def set_target(self, user: User, tags: list[str]):
         self.targets[user.id] = (user, list(dict.fromkeys(tags)))
@@ -91,14 +87,10 @@ class UserSync:
             self._retry_task = None
         self._retry_ids.clear()
 
-    def _backend(self, tag: str):
-        for backend in self.backends.values():
-            if backend.contains_tag(tag):
-                return backend
-        raise LookupError(f"No backend for inbound {tag!r}")
-
     async def _apply(self, user: User, inbound: Inbound, present: bool):
-        backend = self._backend(inbound.tag)
+        backend = self.backend
+        if not backend.contains_tag(inbound.tag):
+            raise LookupError(f"No backend for inbound {inbound.tag!r}")
         pending = self.uncertain.get(user.id, {})
         retry = inbound.tag in pending
         email = f"{user.id}.{user.username}"
@@ -112,10 +104,8 @@ class UserSync:
                     if not retry or error.email != email:
                         raise
         except UNCERTAIN_ERRORS as error:
-            if not isinstance(backend, XrayBackend):
-                raise
             self.uncertain.setdefault(user.id, {})[inbound.tag] = (
-                UncertainMembership(backend, user, inbound)
+                UncertainMembership(user, inbound)
             )
             self._defer(user.id)
             if isinstance(error, asyncio.CancelledError):
@@ -177,7 +167,7 @@ class UserSync:
         elif not current:
             await self.storage.update_user_inbounds(user, [])
 
-    async def restore(self, backend: VPNBackend, retired_tags=()):
+    async def restore(self, backend: XrayBackend, retired_tags=()):
         """A new core has none of the memberships installed by the old core."""
         affected = set()
         if retired_tags:
@@ -192,13 +182,8 @@ class UserSync:
                 affected.add(user.id)
                 await self.storage.update_user_inbounds(user, kept)
 
-        for uid, entries in list(self.uncertain.items()):
-            for tag, entry in list(entries.items()):
-                if entry.backend is backend:
-                    del entries[tag]
-                    affected.add(uid)
-            if not entries:
-                del self.uncertain[uid]
+        affected.update(self.uncertain)
+        self.uncertain.clear()
 
         for uid, (_, tags) in list(self.targets.items()):
             if uid in affected or any(backend.contains_tag(tag) for tag in tags):

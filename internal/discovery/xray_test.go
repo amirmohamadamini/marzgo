@@ -9,7 +9,17 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"marzgo/internal/panel/wire"
 )
+
+func describeSource(source []byte, version string) (*wire.Backend, map[string]AccountProfile, error) {
+	cfg, err := DecodeSource(source)
+	if err != nil {
+		return nil, nil, err
+	}
+	return Xray(cfg, version)
+}
 
 const profile = `{"inbounds":[
 	{"tag":"VLESS ①","protocol":"vless","port":41000,"settings":{"decryption":"none","clients":[]}},
@@ -20,7 +30,7 @@ const profile = `{"inbounds":[
 ]}`
 
 func TestXray(t *testing.T) {
-	b, flows, err := Xray([]byte(profile), "1.2.3")
+	b, flows, err := describeSource([]byte(profile), "1.2.3")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +85,7 @@ func transportProfile() string {
 }
 
 func TestTransportDiscovery(t *testing.T) {
-	b, flows, err := Xray([]byte(transportProfile()), "")
+	b, flows, err := describeSource([]byte(transportProfile()), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +152,7 @@ print(json.dumps([i.config for i in XrayConfig(sys.stdin.read()).list_inbounds()
 	if err := json.Unmarshal(output, &reference); err != nil {
 		t.Fatal(err)
 	}
-	b, _, err := Xray([]byte(source), "")
+	b, _, err := describeSource([]byte(source), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +185,7 @@ func TestRejectWholeInventory(t *testing.T) {
 		{`"protocol":"vless"`, `"Protocol":"vless"`},
 	} {
 		changed := strings.Replace(profile, tc.from, tc.to, 1)
-		b, profiles, err := Xray([]byte(changed), "")
+		b, profiles, err := describeSource([]byte(changed), "")
 		if err == nil || b != nil || profiles != nil || strings.Contains(err.Error(), "TEST PRIVATE KEY") {
 			t.Errorf("expected complete rejection without disclosing credentials for %v", tc.from)
 		}
@@ -206,7 +216,7 @@ const widerProfile = `{
 }`
 
 func TestWiderProfiles(t *testing.T) {
-	b, profiles, err := Xray([]byte(widerProfile), "")
+	b, profiles, err := describeSource([]byte(widerProfile), "")
 	if err != nil || len(b.GetInbounds()) != 14 || len(profiles) != 14 {
 		t.Fatalf("inventory: %v, %v", b, err)
 	}
@@ -223,7 +233,7 @@ func TestWiderProfiles(t *testing.T) {
 		}
 	}
 	for _, source := range []string{`{"inbounds":[]}`, `{"inbounds":[{"tag":"utility","protocol":"socks","port":11000}]}`} {
-		if b, p, err := Xray([]byte(source), ""); err != nil || len(b.GetInbounds()) != 0 || len(p) != 0 {
+		if b, p, err := describeSource([]byte(source), ""); err != nil || len(b.GetInbounds()) != 0 || len(p) != 0 {
 			t.Fatalf("empty inventory: %v %v %v", b, p, err)
 		}
 	}
@@ -240,7 +250,7 @@ const realitySource = `{"inbounds":[
 func TestReality(t *testing.T) {
 	for _, flow := range []string{"xtls-rprx-vision", ""} {
 		t.Setenv("XRAY_VLESS_REALITY_FLOW", flow)
-		b, profiles, err := Xray([]byte(realitySource), "")
+		b, profiles, err := describeSource([]byte(realitySource), "")
 		if err != nil || profiles["vision"] != (AccountProfile{Protocol: "vless", Flow: flow}) || profiles["grpc"].Flow != "" {
 			t.Fatalf("%v %v", profiles, err)
 		}
@@ -286,7 +296,7 @@ func TestEffectiveTransportAliases(t *testing.T) {
 		{`{"network":"mkcp","kcpSettings":{"seed":"seed"}}`, "kcp", "seed"},
 	} {
 		source := fmt.Sprintf(`{"inbounds":[{"tag":"alias","port":4321,"protocol":"vmess","streamSettings":%s}]}`, tc.stream)
-		b, _, err := Xray([]byte(source), "")
+		b, _, err := describeSource([]byte(source), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +323,7 @@ func TestStaticShadowsocksNamespace(t *testing.T) {
 		{`{"email":"7.alice","clients":[]}`, true},
 	} {
 		cfg := fmt.Sprintf(`{"inbounds":[{"tag":"ss","port":1111,"protocol":"shadowsocks","settings":%s}]}`, tc.settings)
-		_, _, err := Xray([]byte(cfg), "")
+		_, _, err := describeSource([]byte(cfg), "")
 		if (err == nil) != tc.valid {
 			t.Errorf("%s: %v", tc.settings, err)
 		}

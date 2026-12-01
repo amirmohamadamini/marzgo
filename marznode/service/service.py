@@ -9,9 +9,8 @@ from time import monotonic, process_time
 from grpclib import GRPCError, Status
 from grpclib.server import Stream
 
-from marznode.backends.abstract_backend import VPNBackend
 from marznode.backends.xray.xray_backend import XrayBackend
-from marznode.storage import BaseStorage
+from marznode.storage import MemoryStorage
 from .user_sync import UserSync
 from .service_grpc import MarzServiceBase
 from .service_pb2 import (
@@ -39,11 +38,11 @@ XRAY_SNAPSHOT_BATCH_SIZE = 32
 class MarzService(MarzServiceBase):
     """Add/Update/Delete users based on calls from the client"""
 
-    def __init__(self, storage: BaseStorage, backends: dict[str, VPNBackend]):
+    def __init__(self, storage: MemoryStorage, backend: XrayBackend):
         self._started_at = monotonic()
-        self._backends = backends
+        self._backend = backend
         self._storage = storage
-        self._user_sync = UserSync(storage, backends)
+        self._user_sync = UserSync(storage, backend)
         self._usage_lock = asyncio.Lock()
         self._pending_usage: dict[int, int] = defaultdict(int)
         self._usage_collection: asyncio.Task | None = None
@@ -89,19 +88,17 @@ class MarzService(MarzServiceBase):
         stream: Stream[Empty, BackendsResponse],
     ) -> None:
         await stream.recv_message()
-        backends = [
-            Backend(
-                name=name,
-                type=backend.backend_type,
-                version=backend.version,
-                inbounds=[
-                    Inbound(tag=i.tag, config=json.dumps(i.config))
-                    for i in backend.list_inbounds()
-                ],
-            )
-            for name, backend in self._backends.items()
-        ]
-        await stream.send_message(BackendsResponse(backends=backends))
+        backend = self._backend
+        data = Backend(
+            name="xray",
+            type=backend.backend_type,
+            version=backend.version,
+            inbounds=[
+                Inbound(tag=i.tag, config=json.dumps(i.config))
+                for i in backend.list_inbounds()
+            ],
+        )
+        await stream.send_message(BackendsResponse(backends=[data]))
 
     async def RepopulateUsers(
         self,
@@ -132,11 +129,7 @@ class MarzService(MarzServiceBase):
                 {inbound.tag for item in users_data for inbound in item.inbounds}
             )
             stored_users = await self._storage.list_users()
-            cold_xray = (
-                not self._user_sync.targets
-                and not stored_users
-                and all(isinstance(b, XrayBackend) for b in self._backends.values())
-            )
+            cold_xray = not self._user_sync.targets and not stored_users
             requested = {item.user.id for item in users_data}
             for user_data in users_data:
                 if stored_users and self._matches_target(user_data):
@@ -179,10 +172,9 @@ class MarzService(MarzServiceBase):
             raise first_error
 
     async def _collect_usage(self):
-        for backend in self._backends.values():
-            stats = await backend.get_usages()
-            for uid, usage in stats.items():
-                self._pending_usage[uid] += usage
+        stats = await self._backend.get_usages()
+        for uid, usage in stats.items():
+            self._pending_usage[uid] += usage
 
     async def FetchUsersStats(self, stream: Stream[Empty, UsersStats]) -> None:
         await stream.recv_message()
@@ -203,10 +195,10 @@ class MarzService(MarzServiceBase):
             await stream.send_message(response)
             self._pending_usage.clear()
 
-    def _get_backend(self, name: str) -> VPNBackend:
-        if name not in self._backends:
+    def _get_backend(self, name: str) -> XrayBackend:
+        if name != "xray":
             raise GRPCError(Status.NOT_FOUND, f"Unknown backend {name!r}")
-        return self._backends[name]
+        return self._backend
 
     async def StreamBackendLogs(
         self, stream: Stream[BackendLogsRequest, LogLine]

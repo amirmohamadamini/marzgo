@@ -12,35 +12,18 @@ import (
 	"marzgo/internal/panel/wire"
 )
 
-// A managed backend replaces its process and calls replay after every launch,
-// including rollback.
-type managedBackend interface {
-	Inventory() *wire.Backend
-	ReadConfig() (string, error)
-	Running() bool
-	StreamLogs(context.Context, bool, func(string) error) error
-	Restart(context.Context, string, func([]string) error) error
-}
-
-func (s *Server) managed(name string) (managedBackend, error) {
-	for _, item := range s.inventory.Backends {
-		if item.Name == name {
-			b, ok := s.backend.(managedBackend)
-			if !ok {
-				return nil, status.Error(codes.Unimplemented, "backend lifecycle unavailable")
-			}
-			return b, nil
-		}
+func (s *Server) checkName(name string) error {
+	if s.name != name {
+		return status.Errorf(codes.NotFound, "Unknown backend %s", quoteTag(name))
 	}
-	return nil, status.Errorf(codes.NotFound, "Unknown backend %s", quoteTag(name))
+	return nil
 }
 
 func (s *Server) FetchBackendConfig(_ context.Context, req *wire.Backend) (*wire.BackendConfig, error) {
-	b, err := s.managed(req.GetName())
-	if err != nil {
+	if err := s.checkName(req.GetName()); err != nil {
 		return nil, err
 	}
-	source, err := b.ReadConfig()
+	source, err := s.backend.ReadConfig()
 	if err != nil {
 		slog.Warn("Read backend config", "error", err)
 		return nil, status.Error(codes.Unknown, "Internal Server Error")
@@ -49,12 +32,11 @@ func (s *Server) FetchBackendConfig(_ context.Context, req *wire.Backend) (*wire
 }
 
 func (s *Server) RestartBackend(ctx context.Context, req *wire.RestartBackendRequest) (*wire.Empty, error) {
-	b, err := s.managed(req.GetBackendName())
-	if err != nil {
+	if err := s.checkName(req.GetBackendName()); err != nil {
 		return nil, err
 	}
-	err = s.users.Restart(ctx, s.ctx, b.Running, func(lifetime context.Context, replay func([]string) error) error {
-		return b.Restart(lifetime, req.GetConfig().GetConfiguration(), replay)
+	err := s.users.Restart(ctx, s.ctx, s.backend.Running, func(lifetime context.Context, replay func([]string) error) error {
+		return s.backend.Restart(lifetime, req.GetConfig().GetConfiguration(), replay)
 	})
 	if err != nil {
 		slog.Warn("Backend restart failed", "error", err)
@@ -70,23 +52,21 @@ func (s *Server) RestartBackend(ctx context.Context, req *wire.RestartBackendReq
 }
 
 func (s *Server) GetBackendStats(_ context.Context, req *wire.Backend) (*wire.BackendStats, error) {
-	b, err := s.managed(req.GetName())
-	if err != nil {
+	if err := s.checkName(req.GetName()); err != nil {
 		return nil, err
 	}
-	return &wire.BackendStats{Running: b.Running()}, nil
+	return &wire.BackendStats{Running: s.backend.Running()}, nil
 }
 
 func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.MarzService_StreamBackendLogsServer) error {
-	b, err := s.managed(req.GetBackendName())
-	if err != nil {
+	if err := s.checkName(req.GetBackendName()); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(stream.Context())
 	stop := context.AfterFunc(s.ctx, cancel)
 	defer stop()
 	defer cancel()
-	err = b.StreamLogs(ctx, req.GetIncludeBuffer(), func(line string) error {
+	err := s.backend.StreamLogs(ctx, req.GetIncludeBuffer(), func(line string) error {
 		// LogLine is a protobuf string. The Python service rejects invalid
 		// UTF-8 and reports a generic failure without including the raw line.
 		if !utf8.ValidString(line) {
@@ -102,28 +82,25 @@ func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.Mar
 
 // WatchBackend restores a failed child from the saved source and in-memory
 // panel intent. A concurrent manual restart can satisfy recovery first.
-func (s *Server) WatchBackend(b interface {
-	managedBackend
-	Exited() <-chan struct{}
-}, interval time.Duration) {
+func (s *Server) WatchBackend(interval time.Duration) {
 	s.retries.Go(func() {
 		for {
 			select {
 			case <-s.ctx.Done():
 				return
-			case <-b.Exited():
+			case <-s.backend.Exited():
 			}
-			for delay := interval; !b.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
+			for delay := interval; !s.backend.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
 				select {
 				case <-s.ctx.Done():
 					return
 				case <-time.After(delay):
 				}
-				err := s.users.Restart(s.ctx, s.ctx, b.Running, func(ctx context.Context, replay func([]string) error) error {
-					if b.Running() {
+				err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
+					if s.backend.Running() {
 						return nil
 					}
-					return b.Restart(ctx, "", replay)
+					return s.backend.Restart(ctx, "", replay)
 				})
 				if err != nil && s.ctx.Err() == nil {
 					slog.Warn("Xray recovery failed", "error", err)

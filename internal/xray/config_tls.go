@@ -70,7 +70,7 @@ func websocketTLS(stream, settings map[string]any) error {
 	if !strings.EqualFold(network, "ws") && !strings.EqualFold(network, "websocket") {
 		return nil
 	}
-	if err := requireSpelling(settings, "alpn"); err != nil {
+	if err := discovery.CanonicalKeys(settings, "alpn"); err != nil {
 		return err
 	}
 	var protocols []string

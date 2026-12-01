@@ -73,7 +73,7 @@ class UserSyncTest(unittest.IsolatedAsyncioTestCase):
         self.backend = XrayBackend.__new__(XrayBackend)
         self.backend._api = self.api
         self.backend._inbound_tags = set(self.inbounds)
-        self.service = MarzService(self.storage, {"xray": self.backend})
+        self.service = MarzService(self.storage, self.backend)
         self.service._user_sync.RETRY_INITIAL_DELAY = 0.01
         self.addAsyncCleanup(self.service.close)
 

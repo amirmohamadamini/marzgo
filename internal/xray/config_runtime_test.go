@@ -5,7 +5,17 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+
+	"marzgo/internal/discovery"
 )
+
+func runtimeConfig(source []byte, address string) (map[string]any, error) {
+	fields, err := discovery.DecodeSource(source)
+	if err != nil {
+		return nil, err
+	}
+	return fields, configureRuntime(fields, address)
+}
 
 func TestRuntimeConfigKeepsPanelSettings(t *testing.T) {
 	const address = "/tmp/test/api.sock"

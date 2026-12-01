@@ -1,10 +1,9 @@
 """Storage backend for storing marznode data in memory"""
 
-from .base import BaseStorage
 from ..models import User, Inbound
 
 
-class MemoryStorage(BaseStorage):
+class MemoryStorage:
     """A storage backend for marznode.
     note that this isn't fit to use in production since data gets wiped on restarts
     so if Marzneshin is down users are lost until it gets back up
@@ -20,7 +19,7 @@ class MemoryStorage(BaseStorage):
         return list(self.storage["users"].values())
 
     async def list_inbounds(
-        self, tag: list[str] | str | None = None, include_users: bool = False
+        self, tag: list[str] | str | None = None
     ) -> list[Inbound] | Inbound | None:
         if tag is not None:
             if isinstance(tag, str):
@@ -31,15 +30,6 @@ class MemoryStorage(BaseStorage):
                 if t in self.storage["inbounds"]
             ]
         return list(self.storage["inbounds"].values())
-
-    async def list_inbound_users(self, tag: str) -> list[User]:
-        users = []
-        for user in self.storage["users"].values():
-            for inbound in user.inbounds:
-                if inbound.tag == tag:
-                    users.append(user)
-                    break
-        return users
 
     async def remove_user(self, user: User) -> None:
         del self.storage["users"][user.id]
@@ -78,16 +68,9 @@ class MemoryStorage(BaseStorage):
             self._owners[inbound.tag] = owner
             self.storage["inbounds"][inbound.tag] = inbound
 
-    def remove_inbound(self, inbound: Inbound | str) -> None:
-        tag = inbound if isinstance(inbound, str) else inbound.tag
-        self._remove_inbounds({tag})
-
     def _remove_inbounds(self, tags: set[str]) -> None:
         for tag in tags:
             self._owners.pop(tag, None)
             self.storage["inbounds"].pop(tag, None)
         for user in self.storage["users"].values():
             user.inbounds = [inbound for inbound in user.inbounds if inbound.tag not in tags]
-
-    async def flush_users(self):
-        self.storage["users"] = {}

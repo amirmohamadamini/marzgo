@@ -4,7 +4,6 @@ cryptography>=41.0.5,<43
 grpclib==0.4.7
 protobuf==4.25.2
 pydantic>=2.10.0
-pyOpenSSL==24.0.0
 python-decouple==3.8
 python-dotenv==1.0.1
 xxhash==3.4.1

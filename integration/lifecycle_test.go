@@ -43,17 +43,8 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	}))
 	defer origin.Close()
 	originPort := origin.Listener.Addr().(*net.TCPAddr).Port
-	var ports []int
-	var listeners []net.Listener
-	for range 5 {
-		l, err := net.Listen("tcp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-		listeners = append(listeners, l)
-	}
+	ports, release := reservePorts(t, 4)
+	panelPort, keepPort, oldPort, replacementPort := ports[0], ports[1], ports[2], ports[3]
 	address := func(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
 	source := func(tags []string, inboundPorts []int, static string) string {
 		var inbounds []string
@@ -66,7 +57,7 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 		}
 		return fmt.Sprintf("{ // panel-editable source\n"+`"inbounds":[%s],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","port":"%d"}]}}],}`, strings.Join(inbounds, ","), originPort)
 	}
-	original := source([]string{"keep", "old"}, ports[2:4], "")
+	original := source([]string{"keep", "old"}, []int{keepPort, oldPort}, "")
 	saveFile := func(name, content string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
@@ -81,15 +72,13 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	cmd := exec.CommandContext(ctx, node)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
-		"SERVICE_ADDRESS=127.0.0.1", "SERVICE_PORT="+strconv.Itoa(ports[0]), "INSECURE=true",
+		"SERVICE_ADDRESS=127.0.0.1", "SERVICE_PORT="+strconv.Itoa(panelPort), "INSECURE=true",
 		"XRAY_VLESS_REALITY_FLOW=xtls-rprx-vision", "AUTH_GENERATION_ALGORITHM=plain", "XRAY_EXECUTABLE_PATH="+filepath.Join(dir, "xray"),
 		"XRAY_CONFIG_PATH="+filepath.Join(dir, "config.json"), "TMPDIR="+dir, "XRAY_API_ADDRESS=",
 		"CHILD_PID_FILE="+filepath.Join(dir, "child.pid"))
 	var logs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &logs, &logs
-	for _, l := range listeners {
-		l.Close()
-	}
+	release()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +89,7 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 			t.Logf("node exit %v\n%s", err, logs.String())
 		}
 	}()
-	conn, err := grpc.NewClient(address(ports[0]), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(address(panelPort), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,14 +120,14 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	probe := func(port int, allowed bool) {
 		checkVLESS(t, address(port), originPort, strings.ReplaceAll(id, "-", ""), allowed)
 	}
-	probe(ports[2], true)
-	probe(ports[3], true)
+	probe(keepPort, true)
+	probe(oldPort, true)
 	edit := func(cfg string) error {
 		_, err := client.RestartBackend(ctx, &wire.RestartBackendRequest{BackendName: "xray", Config: &wire.BackendConfig{Configuration: cfg}})
 		return err
 	}
 	tags := []string{"keep", "new"}
-	newPorts := []int{ports[4], ports[3]}
+	newPorts := []int{replacementPort, oldPort}
 	if err := edit(source(tags, newPorts, `{"id":"abcdef00-0000-0000-0000-000000000000","email":"7.alice"}`)); status.Code(err) != codes.Unknown {
 		t.Fatalf("candidate replay should fail on occupied identity: %v", err)
 	}
@@ -148,25 +137,25 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	if saved, err := os.ReadFile(filepath.Join(dir, "config.json")); err != nil || string(saved) != original {
 		t.Fatalf("rollback changed source: %v", err)
 	}
-	probe(ports[2], true)
-	probe(ports[3], true)
+	probe(keepPort, true)
+	probe(oldPort, true)
 	if err := edit(source(tags, newPorts, "")); err != nil {
 		t.Fatal(err)
 	}
 	in := fetch()
 	var fields struct{ Port int }
-	if len(in) != 2 || in[0].Tag != "keep" || in[1].Tag != "new" || json.Unmarshal([]byte(in[0].GetConfig()), &fields) != nil || fields.Port != ports[4] {
+	if len(in) != 2 || in[0].Tag != "keep" || in[1].Tag != "new" || json.Unmarshal([]byte(in[0].GetConfig()), &fields) != nil || fields.Port != replacementPort {
 		t.Fatalf("new inventory: %v", in)
 	}
-	probe(ports[4], true)
-	probe(ports[3], false)
+	probe(replacementPort, true)
+	probe(oldPort, false)
 	if err := syncUsers("old"); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("accepted retired tag: %v", err)
 	}
 	if err := syncUsers("keep", "new"); err != nil {
 		t.Fatal(err)
 	}
-	probe(ports[3], true)
+	probe(oldPort, true)
 	// Switch a live tag to REALITY and check Xray's actual account. Returning
 	// it to plaintext must replay the same credential with its empty flow.
 	edited := source(tags, newPorts, "")
@@ -192,7 +181,7 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	if err := edit(edited); err != nil {
 		t.Fatal(err)
 	}
-	probe(ports[4], true)
+	probe(replacementPort, true)
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +215,6 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 			t.Fatal("Xray failed to recover without a panel connection")
 		}
 	}
-	probe(ports[4], true)
-	probe(ports[3], true)
+	probe(replacementPort, true)
+	probe(oldPort, true)
 }

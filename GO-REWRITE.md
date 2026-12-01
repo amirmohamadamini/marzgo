@@ -1,14 +1,6 @@
 # Marzgo implementation and verification
 
-Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go node with Xray as an external process. The inherited Python node remains the behavior reference and rollback image. The original milestone plan below gives the scope of the comparisons. The repository includes standalone checks with the unchanged panel and a disposable database. [Deployment and rollback](README.md)
-
-| Stage | Deliverable | Evidence needed to advance |
-| --- | --- | --- |
-| 1. Snapshot processing | Port one independently testable part of the full-snapshot path. | Compare accepted inputs, rejected inputs, and resulting state with the Python implementation. Benchmark in isolation before drawing conclusions about the whole node. |
-| 2. Xray reconciliation | Apply full snapshots and streamed user changes to a real Xray process. Preserve account identifiers, credential derivation, inbound order where observable, and confirmed versus uncertain membership. | Cold-load 5,000 users, replay unchanged, rotate a key, remove a quota-limited account, then re-enable it. Verify actual connections, bounded retries and recovery after a lost backend reply. |
-| 3. Panel protocol | Generate Go bindings from the inherited service.proto and implement its eight RPCs. Preserve field numbers, optional-field presence, stream directions and status codes. | Exercise both existing panel transports, TLS client authentication, discovery, logs, backend status, traffic counter collection, and reconnect-triggered full sync using an unchanged panel. |
-| 4. Lifecycle and config | Supervise Xray startup/exit, config validation, rollback, user restoration and shutdown. | Restart immediately with no operator sleep. Test valid and rejected configs, forced backend failure and cancellation during replay. Observe panel deadline, actual proxy readiness, user access and accounting independently. |
-| 5. Whole-node performance and canary | Build a separately identifiable Go image after parity, then compare it with the pinned Python fork. | Use the same CPU allocation, panel, Xray binary, configs, user workload and host. Record repeated measurements for both node and backend CPU, peak RSS, requests to Xray, wall time to first and last usable account, and traffic deltas. Run one canary with a tested rollback before changing deployment defaults. |
+Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go node with Xray as an external process. The inherited Python node remains the behavior reference and rollback image. The repository includes standalone checks with the unchanged panel and a disposable database. [Deployment and rollback](README.md)
 
 ## Compatibility traps
 
@@ -22,19 +14,13 @@ Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go nod
 
 The panel and node proto files matched byte for byte at the start of this fork. The initial Python reference suite passed 51 tests on that baseline. The Python suite remains part of CI. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
 
-The local integration workspace beside this checkout has three useful starting points:
-
-- `../diagnose-large-save.py` exercises 3,000 users on three inbounds. Earlier Python runs missed the five-second panel deadline. The harness observed the last user accessible at 5.63 seconds over plaintext and 5.31 seconds over TLS. Adapt its Python-specific launcher and turn its reported timeout into a failing assertion for the Go candidate. Time restart, discovery, panel snapshot creation and backend replay separately.
-- `../panel_vless.py` and `../panel_reconnect.py` exercise the panel clients and local node. Run them for plaintext and mutual TLS, with a real proxy connection after recovery.
-- `../check-panel-db.py` verifies database-side discovery effects. Use it to catch missing tags and changed host or service associations before any canary.
-
-These harnesses live outside the fork. Reproduce the fixtures in the fork or document their exact revisions before using them as release gates.
+The checked-in [config-save test](integration/config_test.go) exercises 3,000 users on three inbounds. Earlier Python runs observed the last user accessible after 5.63 seconds over plaintext and 5.31 seconds over TLS. The [standalone tests](integration/standalone_test.go) cover panel reconnect, database-backed discovery and live proxy requests over both transports.
 
 For protocol parity, include the standard gRPC Health service, client-stream half-close, unknown-backend status, destructive stats reads across cancellation, and duplicate or unknown inbound tags. For credential parity, pin vectors for both XXH128 and PLAIN generation. A UUID built from the XXH128 digest must preserve its bytes, including the version and variant bits that UUID constructors sometimes overwrite.
 
 Go tests pin eight serialized VLESS, VMess, Trojan and Shadowsocks account messages from the reference across PLAIN and XXH128. The integration fixture covers both panel transports with matching subscription credentials, and the TLS tests reject missing or untrusted client certificates. CI checks the entrypoint of each image, authenticates to the node, calls discovery, registers a PLAIN or XXH128 account as configured, and reaches a loopback origin through a fresh WebSocket/TLS proxy connection. Both images use the same Compose service and mounts.
 
-## Running the first milestone
+## Testing decoded snapshots
 
 Run the following from the repository root with the Go version specified in `go.mod` or newer:
 
@@ -65,7 +51,7 @@ On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for th
 
 ## Panel membership RPCs
 
-The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery receives explicit backend metadata and inbound configurations at construction. A deployable node must build that inventory from its actual running configuration before serving the panel, which removes absent tags from its database.
+The Go panel adapter registers the upstream `marznode.MarzService` wire contract. It serves backend discovery (`FetchBackends`), full user snapshots (`RepopulateUsers`), streamed updates (`SyncUsers`) and traffic deltas (`FetchUsersStats`). Discovery publishes the managed Xray inventory. The panel removes absent tags from its database.
 
 Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` and disposable SQLite state. The default Go executable implements all eight RPCs, including config read/restart, backend status, streaming logs and destructive traffic accounting.
 
@@ -84,7 +70,7 @@ The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib 
 
 ## Traffic accounting
 
-`FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. This differs from the Python reference so one malformed row cannot discard traffic already reset for other users.
+`FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. Both runtimes retain valid usage when another row is malformed.
 
 Create the serving gRPC instance with `Server.GRPCServer`. It tracks when grpc-go finishes writing each stats response. One poll owns the batch at a time. Panel cancellation lets the bounded Xray read finish. After a locally detected failed response, the next poll receives the retained batch before the node reads newer counters. Retained batches live in memory. The protocol has no acknowledgement of a panel database commit, so a lost Xray reply after reset, a node crash or a failure after a successful local send can still lose accounting data.
 

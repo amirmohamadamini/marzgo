@@ -37,7 +37,7 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(
                 patch.multiple(
                     marznode,
-                    XrayBackend=Mock(return_value=AsyncMock()),
+                    XrayBackend=Mock(return_value=AsyncMock(spec=marznode.XrayBackend)),
                     monotonic=Mock(side_effect=[0, initialization_seconds]),
                     create_secure_context=Mock(return_value=object()),
                     Server=Mock(return_value=server),
@@ -69,7 +69,7 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
         server.start.assert_not_awaited()
 
     async def test_backend_startup_failure_stops_xray(self):
-        xray = AsyncMock()
+        xray = AsyncMock(spec=marznode.XrayBackend)
         xray.start.side_effect = RuntimeError("failed to start Xray")
         with (
             patch.object(marznode.config, "INSECURE", True),

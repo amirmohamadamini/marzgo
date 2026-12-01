@@ -6,7 +6,6 @@ import commentjson
 from marznode.config import XRAY_VLESS_REALITY_FLOW
 from ._utils import reality_public_key
 from ...models import Inbound
-from ...storage import BaseStorage
 
 transport_map = defaultdict(
     lambda: "tcp",
@@ -170,10 +169,6 @@ class XrayConfig(dict):
                 raise ValueError(f"Duplicate Xray inbound tag: {inbound['tag']!r}")
             self.inbounds.append(settings)
             self.inbounds_by_tag[inbound["tag"]] = settings
-
-    def register_inbounds(self, storage: BaseStorage):
-        for inbound in self.list_inbounds():
-            storage.register_inbound(inbound)
 
     def list_inbounds(self) -> list[Inbound]:
         return [

@@ -21,8 +21,17 @@ import (
 )
 
 type testBackend struct {
+	Backend
+	item *wire.Backend
 	adds []uint32
 	fail map[uint32]error
+}
+
+func (b *testBackend) Inventory() *wire.Backend {
+	if b.item == nil {
+		return inventory()[0]
+	}
+	return proto.CloneOf(b.item)
 }
 
 func (b *testBackend) Add(_ context.Context, u snapshot.Target, _ string) error {
@@ -63,12 +72,12 @@ func inventory() []*wire.Backend {
 func TestInventoryIsImmutableAndPreservesPresence(t *testing.T) {
 	items := inventory()
 	want := proto.CloneOf(&wire.BackendsResponse{Backends: items})
-	s, err := New(&testBackend{}, items)
+	s, err := New(&testBackend{item: items[0]})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	items[0].Version = nil
+
 	for range 2 {
 		got, err := s.FetchBackends(context.Background(), &wire.Empty{})
 		if err != nil || !proto.Equal(got, want) {
@@ -79,20 +88,18 @@ func TestInventoryIsImmutableAndPreservesPresence(t *testing.T) {
 }
 
 func TestInvalidInventory(t *testing.T) {
-	for _, items := range [][]*wire.Backend{
-		nil, {nil}, {{Name: "x"}, {Name: "x"}},
-		{{Name: "x", Inbounds: []*wire.Inbound{nil}}},
-		{inventory()[0], {Name: "other", Inbounds: inventory()[0].Inbounds}},
+	for _, item := range []*wire.Backend{
+		{}, {Name: "x", Inbounds: []*wire.Inbound{nil}}, {Name: "x", Inbounds: append(inventory()[0].Inbounds, inventory()[0].Inbounds...)},
 	} {
-		if s, err := New(&testBackend{}, items); err == nil {
+		if s, err := New(&testBackend{item: item}); err == nil {
 			s.Close()
-			t.Fatalf("accepted inventory %v", items)
+			t.Fatalf("accepted inventory %v", item)
 		}
 	}
 	for _, cfg := range []string{"", "{}", `{"protocol":false}`, `{"Protocol":"vless"}`, `{"protocol":""}`} {
 		items := inventory()
 		items[0].Inbounds[0].Config = &cfg
-		if s, err := New(&testBackend{}, items); err == nil {
+		if s, err := New(&testBackend{item: items[0]}); err == nil {
 			s.Close()
 			t.Fatalf("accepted config %q", cfg)
 		}
@@ -128,7 +135,7 @@ func user(id uint32, tag string) *wire.UserData {
 func TestStreamDefersLostReplyAndReadsThroughHalfClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &testBackend{fail: map[uint32]error{1: reconcile.ErrUncertain}}
-		s, err := New(b, inventory())
+		s, err := New(b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +156,7 @@ func TestStreamDefersLostReplyAndReadsThroughHalfClose(t *testing.T) {
 
 func TestStreamKeepsApplyingUpdatesAfterRejectedUser(t *testing.T) {
 	b := &testBackend{fail: map[uint32]error{2: errors.New("invalid account")}}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +175,7 @@ func TestStreamKeepsApplyingUpdatesAfterRejectedUser(t *testing.T) {
 func TestSnapshotRetriesOnlyUncertainUsersAfterMixedFailures(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &testBackend{fail: map[uint32]error{1: errors.New("invalid credential"), 2: reconcile.ErrUncertain}}
-		s, err := New(b, inventory())
+		s, err := New(b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +201,7 @@ func TestConcurrentCloseJoinsInFlightRetry(t *testing.T) {
 			retryStarted: make(chan struct{}),
 			releaseRetry: make(chan struct{}),
 		}
-		s, err := New(b, inventory())
+		s, err := New(b)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +232,7 @@ func TestConcurrentCloseJoinsInFlightRetry(t *testing.T) {
 
 func TestInvalidSnapshotLeavesBackendUntouched(t *testing.T) {
 	b := &testBackend{}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +246,7 @@ func TestInvalidSnapshotLeavesBackendUntouched(t *testing.T) {
 // A panel user snapshot can grow past grpc-go's default 4 MiB receive limit.
 func TestLargePanelSnapshot(t *testing.T) {
 	b := &testBackend{}
-	s, err := New(b, inventory())
+	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"marzgo/internal/panel"
-	"marzgo/internal/panel/wire"
+
 	"marzgo/internal/xray"
 )
 
@@ -32,25 +32,14 @@ func TestPanelConfigEdit(t *testing.T) {
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.URL.Path) }))
 			defer origin.Close()
 
-			// Reserve all addresses together so they are distinct.
-			var ports []net.Listener
-			for range 4 {
-				l, err := net.Listen("tcp4", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer l.Close()
-				ports = append(ports, l)
-			}
+			ports, release := reservePorts(t, 3)
 			api := filepath.Join(dir, "api.sock")
 
 			var inbounds []json.RawMessage
-			for i, l := range ports[1:] {
+			for i, port := range ports {
 				tag := fmt.Sprintf("vpn%d", i)
-				config := fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":%q,"protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, l.Addr().(*net.TCPAddr).Port, tag)
-
+				config := fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":%q,"protocol":"vless","settings":{"clients":[],"decryption":"none"}}`, port, tag)
 				inbounds = append(inbounds, json.RawMessage(config))
-
 			}
 			raw, err := json.Marshal(inbounds)
 			if err != nil {
@@ -61,15 +50,13 @@ func TestPanelConfigEdit(t *testing.T) {
 			if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 				t.Fatal(err)
 			}
-			for _, l := range ports {
-				l.Close()
-			}
+			release()
 			managed, err := xray.StartManaged(ctx, bin, path, api, "plain", "")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer managed.Close()
-			srv, err := panel.New(managed, []*wire.Backend{managed.Inventory()})
+			srv, err := panel.New(managed)
 			if err != nil {
 				t.Fatal(err)
 			}

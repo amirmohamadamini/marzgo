@@ -26,7 +26,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"marzgo/internal/panel"
-	"marzgo/internal/panel/wire"
+
 	"marzgo/internal/xray"
 )
 
@@ -179,13 +179,13 @@ func run(ctx context.Context, check bool) error {
 	if err := backend.Start(ctx); err != nil {
 		return err
 	}
-	srv, err := panel.New(backend, []*wire.Backend{inventory})
+	srv, err := panel.New(backend)
 	if err != nil {
 		return err
 	}
 	defer srv.Close()
 	if autoRestart {
-		srv.WatchBackend(backend, time.Duration(max(0, seconds))*time.Second)
+		srv.WatchBackend(time.Duration(max(0, seconds)) * time.Second)
 	}
 	// The TLS monitor probes every ten seconds with a two-second timeout. Keep
 	// the port closed long enough for it to observe the previous node's exit.

@@ -33,7 +33,7 @@ class ServiceContractTest(unittest.IsolatedAsyncioTestCase):
         )
         self.inbound = Inbound(tag="local", protocol="vless", config={})
         self.storage.replace_inbounds(self.backend, [self.inbound])
-        self.service = MarzService(self.storage, {"proxy": self.backend})
+        self.service = MarzService(self.storage, self.backend)
         self.addAsyncCleanup(self.service.close)
         server = Server([self.service])
         sock = socket.socket()
@@ -127,7 +127,7 @@ class RestartCancellationTest(unittest.IsolatedAsyncioTestCase):
         runner.return_value.stop = AsyncMock()
         backend._wait_ready = AsyncMock()
         self.addAsyncCleanup(backend.stop)
-        service = MarzService(storage, {backend.backend_type: backend})
+        service = MarzService(storage, backend)
         self.addAsyncCleanup(service.close)
         replaying, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -163,8 +163,7 @@ class RestartCancellationTest(unittest.IsolatedAsyncioTestCase):
 class UsageTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.first = Mock(get_usages=AsyncMock())
-        self.second = Mock(get_usages=AsyncMock())
-        self.service = MarzService(MemoryStorage(), {"a": self.first, "b": self.second})
+        self.service = MarzService(MemoryStorage(), self.first)
         self.addAsyncCleanup(self.service.close)
 
     async def poll(self, send=None):
@@ -174,8 +173,7 @@ class UsageTest(unittest.IsolatedAsyncioTestCase):
         return {s.uid: s.usage for s in send.await_args.args[0].users_stats}
 
     async def test_failed_collection_and_send_keep_already_reset_deltas(self):
-        self.first.get_usages.side_effect = [{1: 10}, {1: 2}, {2: 7}, {}]
-        self.second.get_usages.side_effect = [OSError("core offline"), {1: 6}, {}, {}]
+        self.first.get_usages.side_effect = [OSError("core offline"), {1: 18}, {2: 7}, {}]
         with self.assertRaises(OSError):
             await self.poll()
         with self.assertRaises(ConnectionError):
@@ -189,10 +187,9 @@ class UsageTest(unittest.IsolatedAsyncioTestCase):
         async def finish_read():
             collecting.set()
             await release.wait()
-            return {1: 7}
+            return {1: 10}
 
-        self.first.get_usages.return_value = {1: 3}
-        self.second.get_usages.side_effect = finish_read
+        self.first.get_usages.side_effect = finish_read
         cancelled = asyncio.create_task(self.poll())
         await asyncio.wait_for(collecting.wait(), 1)
         cancelled.cancel()
@@ -201,7 +198,6 @@ class UsageTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         self.assertEqual(await self.poll(), {1: 10})
         self.first.get_usages.assert_awaited_once()
-        self.second.get_usages.assert_awaited_once()
 
     async def test_concurrent_polls_serialize_collection_and_send(self):
         sending, release = asyncio.Event(), asyncio.Event()
@@ -211,7 +207,6 @@ class UsageTest(unittest.IsolatedAsyncioTestCase):
             await release.wait()
 
         self.first.get_usages.side_effect = [{1: 11}, {1: 5}]
-        self.second.get_usages.return_value = {}
         first = asyncio.create_task(self.poll(AsyncMock(side_effect=wait_for_send)))
         await asyncio.wait_for(sending.wait(), 1)
         second = asyncio.create_task(self.poll())
