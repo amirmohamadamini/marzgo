@@ -66,7 +66,7 @@ func TestLiveXray(t *testing.T) {
 	}))
 	defer origin.Close()
 	target := origin.Listener.Addr().(*net.TCPAddr)
-	api, inbound, _ := startXray(t, bin, target.Port, "vless")
+	api, inbound := startXray(t, bin, target.Port, "vless")
 	client, err := xray.New(api, "xxh128", map[string]discovery.AccountProfile{"vpn0": {Protocol: "vless"}})
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestShadowsocksLostAddReply(t *testing.T) {
 	if bin == "" {
 		t.Skip("set XRAY_BIN for real Shadowsocks membership")
 	}
-	api, _, _ := startXray(t, bin, 80, "shadowsocks")
+	api, _ := startXray(t, bin, 80, "shadowsocks")
 	client, err := xray.New(api, "plain", map[string]discovery.AccountProfile{"vpn0": {Protocol: "shadowsocks"}})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +216,7 @@ func reservePorts(t *testing.T, count int) ([]int, func()) {
 	return ports, release
 }
 
-func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, inbound, inboundConfig string) {
+func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, inbound string) {
 	t.Helper()
 	ports, release := reservePorts(t, 2)
 	api = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
@@ -225,7 +225,7 @@ func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, 
 	if protocol == "vless" {
 		settings = `{"clients":[],"decryption":"none"}`
 	}
-	inboundConfig = fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":%q,"settings":%s}`, ports[1], protocol, settings)
+	inboundConfig := fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"tag":"vpn0","protocol":%q,"settings":%s}`, ports[1], protocol, settings)
 	config := fmt.Sprintf(`{
 		"log":{"loglevel":"warning"},
 		"api":{"tag":"api","listen":%q,"services":["HandlerService","StatsService"]},
@@ -256,12 +256,12 @@ func startXray(t *testing.T, bin string, targetPort int, protocol string) (api, 
 		c, err := net.DialTimeout("tcp", api, 100*time.Millisecond)
 		if err == nil {
 			c.Close()
-			return api, inbound, inboundConfig
+			return api, inbound
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("Xray API did not start")
-	return "", "", ""
+	return "", ""
 }
 
 // Each probe opens a fresh VLESS TCP connection and requests a unique path from the local HTTP origin.

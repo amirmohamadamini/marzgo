@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +20,6 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"marzgo/internal/panel/wire"
-	"marzgo/internal/xray"
 )
 
 // TestComposeImage exercises the running CI image over management mTLS and
@@ -67,13 +64,11 @@ func TestComposeImage(t *testing.T) {
 		t.Fatalf("unexpected inbound inventory: %v", inbounds)
 	}
 	const key = "176a71a3-2207-4e50-8bda-04b4cee56a6a"
+	// Derived independently with Python's xxhash.xxh128.
+	const credential = "1d768628-4f5e-156a-f04b-41038572bfa4"
 	_, err = api.RepopulateUsers(ctx, &wire.UsersData{UsersData: []*wire.UserData{
 		{User: &wire.User{Id: 17, Username: "image-smoke", Key: key}, Inbounds: []*wire.Inbound{{Tag: "ws"}}},
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential, err := xray.UUID(key, "xxh128")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,14 +88,6 @@ func checkComposeProxy(t *testing.T, project, data, credential string) {
 	go origin.Serve(listener)
 	defer origin.Close()
 
-	proxyPEM, err := os.ReadFile(filepath.Join(data, "proxy.pem"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	certificate, err := json.Marshal(strings.Split(strings.TrimSpace(string(proxyPEM)), "\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	ports, release := reservePorts(t, 1)
 	proxyAddress := fmt.Sprintf("127.0.0.1:%d", ports[0])
 	config := fmt.Sprintf(`{
@@ -115,11 +102,11 @@ func checkComposeProxy(t *testing.T, project, data, credential string) {
 				"network": "ws", "wsSettings": {"path": "/vpn"}, "security": "tls",
 				"tlsSettings": {
 					"serverName": "localhost", "alpn": ["http/1.1"], "disableSystemRoot": true,
-					"certificates": [{"usage": "verify", "certificate": %s}]
+					"certificates": [{"usage": "verify", "certificateFile": "/var/lib/marznode/proxy.pem"}]
 				}
 			}
 		}]
-	}`, ports[0], credential, certificate)
+	}`, ports[0], credential)
 	release()
 	if err := os.WriteFile(filepath.Join(data, "probe.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
