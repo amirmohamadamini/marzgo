@@ -1,0 +1,110 @@
+# Migrate an existing Python Marznode to Go
+
+This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections.
+
+## 1️⃣ Record the live node
+
+In **Nodes**, open the existing entry for this host and record its current address, management port and connection backend. Record the Xray backend name, exact inbound tags and each tag’s host and service assignments. Marzneshin removes tags that disappear during discovery, along with their associations. Move any sing-box or Hysteria users to working Xray inbounds and verify their connections before proceeding.
+
+On the node host, use `docker ps` to identify the running Python container. Use its actual container name or ID below.
+
+```sh
+docker ps
+old_container=REPLACE_WITH_THE_PYTHON_CONTAINER
+docker inspect --format 'Image={{.Config.Image}} ID={{.Image}} WorkDir={{.Config.WorkingDir}} Restart={{json .HostConfig.RestartPolicy}}' "$old_container"
+docker inspect --format '{{json .Mounts}}' "$old_container"
+old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' "$old_container")
+```
+
+Keep this shell open through verification so `old_container` and `old_restart` are available for rollback.
+
+## 2️⃣ Back up the panel and Python deployment
+
+Back up the panel database using the procedure for your database engine. Pause Xray config edits and save the old deployment files, effective environment, Xray source, mounted data, proxy certificates and management credentials. Keep this backup private and outside the checkout.
+
+The copy below assumes the old container mounts `/var/lib/marznode` from the same host path. Substitute the host path from `docker inspect` and back up any other mounts separately.
+
+```sh
+backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
+old_image=$(docker inspect --format '{{.Image}}' "$old_container")
+docker image save -o "$backup_dir/python-image.tar" "$old_image"
+sudo cp -a /var/lib/marznode "$backup_dir/data"
+```
+
+## 3️⃣ Stage a separate Go checkout and data directory
+
+Use the Linux node host and an account with Docker Compose and access to the private repository. Use a new checkout directory and keep the original Python deployment available.
+
+```sh
+git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-go
+cd marzgo-go
+sudo mkdir -m 0750 /var/lib/marzgo &&
+  sudo cp -a "$backup_dir/data/." /var/lib/marzgo/
+```
+
+If `/var/lib/marzgo` already exists, choose a new path and substitute it in the staging commands above, the certificate installation below, and the `MARZGO_DATA_DIR` setting. With the default Compose file, the staged source must be `/var/lib/marzgo/xray_config.json`. Use the live Xray source from your backup. The host data directory appears inside the container at `/var/lib/marznode`. Recreate any additional mounts at the paths the source references, including proxy TLS certificate and key files. Use the same Compose override files in every command for the new project.
+
+## 4️⃣ Carry over the management certificates
+
+For **grpclib** with mutual TLS, put the existing node server certificate and private key at `/var/lib/marzgo/server.cert` and `/var/lib/marzgo/server.key`. Set the key to mode `0600`. Preserve the trusted panel client certificate as `/var/lib/marzgo/client.pem`. If you need a new copy of that public certificate, export it from **Settings → Certificate** in the existing panel. The panel keeps its private key.
+
+The old example sets `SSL_CERT_FILE=./server.cert` and `SSL_KEY_FILE=./server.key`, so resolve those paths against the working directory from `docker inspect`. If the files are in the container’s writable layer, copy them out before recreating or removing it. These commands assume its working directory is `/app`.
+
+```sh
+docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert"
+docker cp "$old_container:/app/server.key" "$backup_dir/server.key"
+chmod 0600 "$backup_dir/server.key"
+sudo install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+```
+
+For an existing **grpcio** plaintext deployment, retain the live bind address and plaintext mode. Keep access restricted to the existing trusted network path.
+
+## 5️⃣ Match the live listener on port 5566
+
+For a TLS deployment already listening on all interfaces with the default credential algorithm, use this `.env` in the Go checkout.
+
+```dotenv
+MARZGO_DATA_DIR=/var/lib/marzgo
+SERVICE_ADDRESS=0.0.0.0
+SERVICE_PORT=5566
+INSECURE=false
+AUTH_GENERATION_ALGORITHM=xxh128
+```
+
+Set `SERVICE_ADDRESS` to the live address if it differs. Use `INSECURE=true` only for the existing plaintext `grpcio` setup. Match the old node’s effective credential algorithm and preserve any custom `XRAY_VLESS_REALITY_FLOW`. Carry over custom management certificate paths if you use them instead of the default names. See the [Compose settings](../OPERATIONS.md#compose-settings).
+
+## 6️⃣ Build and preflight while Python is serving
+
+Use a different Compose project name from the Python deployment. This example uses `marzgo-go`.
+
+```sh
+./scripts/marzgoctl check -p marzgo-go
+```
+
+Wait for `node preflight passed`. The current Go image bundles Xray **26.11.9**. The old example installed **1.8.21** manually. Preflight checks your staged source with the bundled version. Compare the staged config’s exact managed inbound tags with the inventory you recorded. The preflight’s inbound count cannot identify renames. Compose uses host networking. If you rehearse with a running Go node, use separate data, an isolated panel entry and unused management and proxy ports.
+
+## 7️⃣ Switch the node and test existing subscriptions
+
+During the maintenance window, pause any automation that starts the old Python node, including commands that start its entire Compose project. Disable the old container’s restart policy, then stop only that container. Keep it available for rollback.
+
+```sh
+docker update --restart=no "$old_container" &&
+  docker stop "$old_container" &&
+  ./scripts/marzgoctl start -p marzgo-go
+docker compose -p marzgo-go logs --tail=50 marznode
+```
+
+Wait for the existing node entry to reconnect on **5566** and become healthy. Confirm its original Xray tags, hosts and service assignments. Open a fresh proxy connection with an existing subscription for each transport in use. Test a newly assigned user and confirm traffic increases in the panel. If you use quotas, reset an exhausted test account and reconnect with its existing subscription. If a newly assigned or reset user fails, record the username, inbound tag, time and node logs before restarting. A restart triggers a full snapshot that can hide the original failure. Once the cutover passes, keep the old node excluded from automatic starts.
+
+## 8️⃣ Roll back if verification fails
+
+From the Go checkout and the same shell, remove the Go container so it releases its ports. Start the retained Python container and restore its previous restart policy. The staged Go data stays on disk.
+
+```sh
+docker compose -p marzgo-go rm --stop --force marznode &&
+  docker start "$old_container" &&
+  docker update --restart="$old_restart" "$old_container"
+docker logs --tail=50 "$old_container"
+```
+
+Confirm the existing panel entry is healthy again and test a fresh connection with an existing subscription. If discovery removed associations, recover the affected records from the panel backup after the original node is back. Re-enable the original startup automation after verification. If the Python container is gone, follow the [operator rollback instructions](../OPERATIONS.md#rollback) to restore it from the saved deployment and image.
