@@ -1,9 +1,0 @@
-services:
-  marznode:
-    extends:
-      file: compose.yml
-      service: marznode
-    image: marzgo-python:local
-    build:
-      context: .
-      dockerfile: Dockerfile.python

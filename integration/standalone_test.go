@@ -37,7 +37,7 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 		t.Run(transport, func(t *testing.T) {
 			dir := t.TempDir()
 			if transport == "grpclib" {
-				generatePanelCertificates(t, python, root, dir)
+				generatePanelCertificates(t, dir)
 			}
 			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprint(w, r.URL.Path)

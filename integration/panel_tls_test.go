@@ -3,10 +3,16 @@ package integration
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha1"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/asn1"
+	"encoding/pem"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,29 +26,67 @@ import (
 	"marzgo/internal/panel/wire"
 )
 
-// PANEL_ROOT must contain the upstream Marzneshin app; PANEL_PYTHON must have
-// its Python dependencies. Generate credentials with the panel's own code.
-func generatePanelCertificates(t *testing.T, python, root, dir string) {
+// The public template was issued by app.utils.crypto.generate_certificate
+// at panel revision d3b25e23. Preserve its extensions and their criticality
+// while giving each test its own identities and validity window.
+func generatePanelCertificates(t *testing.T, dir string) {
 	t.Helper()
-	generate := exec.CommandContext(t.Context(), python, "-c", `
-from app.utils.crypto import generate_certificate
-from pathlib import Path
-import sys
-out = Path(sys.argv[1])
-for key, cert in [("key.pem", "cert.pem"), ("server-key.pem", "server.pem")]:
-    pair = generate_certificate()
-    (out / key).write_text(pair["key"])
-    (out / cert).write_text(pair["cert"])
-`, dir)
-	generate.Dir = root
-	if out, err := generate.CombinedOutput(); err != nil {
-		t.Fatalf("generating test certificates: %v\n%s", err, out)
+	data, err := os.ReadFile("testdata/panel-cert.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatal("missing panel certificate")
+	}
+	profile, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range profile.Extensions {
+		if !ext.Id.Equal(asn1.ObjectIdentifier{2, 5, 29, 14}) { // Subject key ID is derived from each fresh key.
+			profile.ExtraExtensions = append(profile.ExtraExtensions, ext)
+		}
+	}
+	for _, prefix := range []string{"", "server-"} {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := key.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := sha1.Sum(pub) // RFC 5280 subject key identifier, matching the panel.
+		profile.SubjectKeyId = id[:]
+		profile.PublicKey = &key.PublicKey
+		profile.SerialNumber = nil // x509 generates a fresh random serial.
+		profile.NotBefore = time.Now().Add(-time.Minute)
+		profile.NotAfter = profile.NotBefore.Add(3650 * 24 * time.Hour)
+		der, err := x509.CreateCertificate(rand.Reader, profile, profile, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		private, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certName := "cert.pem"
+		if prefix != "" {
+			certName = "server.pem"
+		}
+		if err := os.WriteFile(filepath.Join(dir, certName), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, prefix+"key.pem"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: private}), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
-func panelTLS(t *testing.T, python, root, dir string) grpc.ServerOption {
+func panelTLS(t *testing.T, dir string) grpc.ServerOption {
 	t.Helper()
-	generatePanelCertificates(t, python, root, dir)
+	generatePanelCertificates(t, dir)
 	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"))
 	if err != nil {
 		t.Fatal(err)

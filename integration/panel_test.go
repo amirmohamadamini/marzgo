@@ -24,7 +24,11 @@ import (
 func panelPaths(t *testing.T, scriptName string) (root, python, bin, script string) {
 	t.Helper()
 	if os.Getenv("PANEL_ROOT") == "" {
-		t.Skip("set PANEL_ROOT, PANEL_PYTHON and XRAY_BIN to run the upstream panel integration")
+		t.Skip("set PANEL_ROOT, PANEL_PYTHON, PANEL_FIXTURES_DIR and XRAY_BIN to run the upstream panel integration")
+	}
+	fixtures := os.Getenv("PANEL_FIXTURES_DIR")
+	if fixtures == "" {
+		t.Fatal("set PANEL_FIXTURES_DIR to the integration directory of the pinned legacy checkout")
 	}
 	absolute := func(path string) string {
 		t.Helper()
@@ -42,14 +46,18 @@ func panelPaths(t *testing.T, scriptName string) (root, python, bin, script stri
 		}
 		return absolute(path)
 	}
-	return absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN"), absolute(scriptName)
+	script = absolute(filepath.Join(fixtures, scriptName))
+	if _, err := os.Stat(script); err != nil {
+		t.Fatalf("panel fixture %s: %v", script, err)
+	}
+	return absolute(os.Getenv("PANEL_ROOT")), resolve("PANEL_PYTHON"), resolve("XRAY_BIN"), script
 }
 
-func startPanelRPC(t *testing.T, srv *panel.Server, transport, python, root, dir string) (*net.TCPAddr, func()) {
+func startPanelRPC(t *testing.T, srv *panel.Server, transport, dir string) (*net.TCPAddr, func()) {
 	t.Helper()
 	var opts []grpc.ServerOption
 	if transport == "grpclib" {
-		opts = append(opts, panelTLS(t, python, root, dir))
+		opts = append(opts, panelTLS(t, dir))
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -93,7 +101,7 @@ func TestPanelMembership(t *testing.T) {
 			}
 			defer srv.Close()
 
-			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
+			addr, stop := startPanelRPC(t, srv, transport, dir)
 			defer stop()
 			if transport == "grpclib" {
 				checkTLSClients(t, addr.String(), dir)

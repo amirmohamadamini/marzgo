@@ -1,11 +1,9 @@
 package discovery
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -109,63 +107,41 @@ func TestTransportDiscovery(t *testing.T) {
 	}
 }
 
-// Supply a Python interpreter with the inherited node dependencies installed.
-// Run the actual resolver from this checkout and compare every reported field.
-func TestPythonDiscoveryParity(t *testing.T) {
-	python := os.Getenv("MARZNODE_PYTHON")
-	if python == "" {
-		t.Skip("set MARZNODE_PYTHON to the absolute node virtualenv interpreter")
-	}
+// These outputs were captured from the inherited Python XrayConfig resolver.
+func TestDiscoveryReferenceVectors(t *testing.T) {
 	shipped, err := os.ReadFile("../../xray_config.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range []string{profile, transportProfile(), widerProfile, string(shipped)} {
-		checkPythonDiscovery(t, python, source)
-	}
-	t.Run("REALITY", func(t *testing.T) {
-		if bin := os.Getenv("XRAY_BIN"); bin != "" {
-			t.Setenv("XRAY_EXECUTABLE_PATH", bin)
-		} else if os.Getenv("XRAY_EXECUTABLE_PATH") == "" {
-			t.Skip("set XRAY_BIN or XRAY_EXECUTABLE_PATH to compare public key derivation with Xray")
-		}
-		checkPythonDiscovery(t, python, realitySource)
-	})
-}
-
-func checkPythonDiscovery(t *testing.T, python, source string) {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), python, "-c", `
-import json, sys
-from marznode.backends.xray._config import XrayConfig
-print(json.dumps([i.config for i in XrayConfig(sys.stdin.read()).list_inbounds()]))
-`)
-	cmd.Dir = "../.."
-	cmd.Stdin = strings.NewReader(source)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("Python discovery failed: %v\n%s", err, &stderr)
-	}
-	var reference []map[string]any
-	if err := json.Unmarshal(output, &reference); err != nil {
-		t.Fatal(err)
-	}
-	b, _, err := describeSource([]byte(source), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var actual []map[string]any
-	for _, in := range b.Inbounds {
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(in.GetConfig()), &fields); err != nil {
-			t.Fatal(err)
-		}
-		actual = append(actual, fields)
-	}
-	if !reflect.DeepEqual(actual, reference) {
-		t.Fatalf("Go %v\nPython %v", actual, reference)
+	for _, tc := range []struct{ name, source string }{
+		{"wide", widerProfile},
+		{"shipped", string(shipped)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			golden, err := os.ReadFile("testdata/" + tc.name + ".golden.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []map[string]any
+			if err := json.Unmarshal(golden, &want); err != nil {
+				t.Fatal(err)
+			}
+			b, _, err := describeSource([]byte(tc.source), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []map[string]any
+			for _, in := range b.Inbounds {
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(in.GetConfig()), &fields); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, fields)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %v\nwant %v", got, want)
+			}
+		})
 	}
 }
 

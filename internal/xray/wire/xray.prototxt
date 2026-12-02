@@ -1,0 +1,356 @@
+file:  {
+  name:  "common/serial/typed_message.proto"
+  package:  "xray.common.serial"
+  message_type:  {
+    name:  "TypedMessage"
+    field:  {
+      name:  "type"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "type"
+    }
+    field:  {
+      name:  "value"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_BYTES
+      json_name:  "value"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "common/protocol/user.proto"
+  package:  "xray.common.protocol"
+  dependency:  "common/serial/typed_message.proto"
+  message_type:  {
+    name:  "User"
+    field:  {
+      name:  "level"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_UINT32
+      json_name:  "level"
+    }
+    field:  {
+      name:  "email"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "email"
+    }
+    field:  {
+      name:  "account"
+      number:  3
+      label:  LABEL_OPTIONAL
+      type:  TYPE_MESSAGE
+      type_name:  ".xray.common.serial.TypedMessage"
+      json_name:  "account"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "common/protocol/headers.proto"
+  package:  "xray.common.protocol"
+  message_type:  {
+    name:  "SecurityConfig"
+    field:  {
+      name:  "type"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_ENUM
+      type_name:  ".xray.common.protocol.SecurityType"
+      json_name:  "type"
+    }
+  }
+  enum_type:  {
+    name:  "SecurityType"
+    value:  {
+      name:  "UNKNOWN"
+      number:  0
+    }
+    value:  {
+      name:  "AUTO"
+      number:  2
+    }
+    value:  {
+      name:  "AES128_GCM"
+      number:  3
+    }
+    value:  {
+      name:  "CHACHA20_POLY1305"
+      number:  4
+    }
+    value:  {
+      name:  "NONE"
+      number:  5
+    }
+    value:  {
+      name:  "ZERO"
+      number:  6
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "proxy/vless/account.proto"
+  package:  "xray.proxy.vless"
+  message_type:  {
+    name:  "Account"
+    field:  {
+      name:  "id"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "id"
+    }
+    field:  {
+      name:  "flow"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "flow"
+    }
+    field:  {
+      name:  "encryption"
+      number:  3
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "encryption"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "proxy/vmess/account.proto"
+  package:  "xray.proxy.vmess"
+  dependency:  "common/protocol/headers.proto"
+  message_type:  {
+    name:  "Account"
+    field:  {
+      name:  "id"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "id"
+    }
+    field:  {
+      name:  "security_settings"
+      number:  3
+      label:  LABEL_OPTIONAL
+      type:  TYPE_MESSAGE
+      type_name:  ".xray.common.protocol.SecurityConfig"
+      json_name:  "securitySettings"
+    }
+    field:  {
+      name:  "tests_enabled"
+      number:  4
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "testsEnabled"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire/vmess"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "proxy/trojan/config.proto"
+  package:  "xray.proxy.trojan"
+  dependency:  "common/protocol/user.proto"
+  message_type:  {
+    name:  "Account"
+    field:  {
+      name:  "password"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "password"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire/trojan"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "proxy/shadowsocks/config.proto"
+  package:  "xray.proxy.shadowsocks"
+  dependency:  "common/protocol/user.proto"
+  message_type:  {
+    name:  "Account"
+    field:  {
+      name:  "password"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "password"
+    }
+    field:  {
+      name:  "cipher_type"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_ENUM
+      type_name:  ".xray.proxy.shadowsocks.CipherType"
+      json_name:  "cipherType"
+    }
+    field:  {
+      name:  "iv_check"
+      number:  3
+      label:  LABEL_OPTIONAL
+      type:  TYPE_BOOL
+      json_name:  "ivCheck"
+    }
+  }
+  enum_type:  {
+    name:  "CipherType"
+    value:  {
+      name:  "UNKNOWN"
+      number:  0
+    }
+    value:  {
+      name:  "AES_128_GCM"
+      number:  5
+    }
+    value:  {
+      name:  "AES_256_GCM"
+      number:  6
+    }
+    value:  {
+      name:  "CHACHA20_POLY1305"
+      number:  7
+    }
+    value:  {
+      name:  "XCHACHA20_POLY1305"
+      number:  8
+    }
+    value:  {
+      name:  "NONE"
+      number:  9
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire/shadowsocks"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "app/proxyman/command/command.proto"
+  package:  "xray.app.proxyman.command"
+  dependency:  "common/protocol/user.proto"
+  dependency:  "common/serial/typed_message.proto"
+  message_type:  {
+    name:  "AddUserOperation"
+    field:  {
+      name:  "user"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_MESSAGE
+      type_name:  ".xray.common.protocol.User"
+      json_name:  "user"
+    }
+  }
+  message_type:  {
+    name:  "RemoveUserOperation"
+    field:  {
+      name:  "email"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "email"
+    }
+  }
+  message_type:  {
+    name:  "AlterInboundRequest"
+    field:  {
+      name:  "tag"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "tag"
+    }
+    field:  {
+      name:  "operation"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_MESSAGE
+      type_name:  ".xray.common.serial.TypedMessage"
+      json_name:  "operation"
+    }
+  }
+  message_type:  {
+    name:  "AlterInboundResponse"
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
+file:  {
+  name:  "app/stats/command/command.proto"
+  package:  "xray.app.stats.command"
+  message_type:  {
+    name:  "Stat"
+    field:  {
+      name:  "name"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "name"
+    }
+    field:  {
+      name:  "value"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_INT64
+      json_name:  "value"
+    }
+  }
+  message_type:  {
+    name:  "QueryStatsRequest"
+    field:  {
+      name:  "pattern"
+      number:  1
+      label:  LABEL_OPTIONAL
+      type:  TYPE_STRING
+      json_name:  "pattern"
+    }
+    field:  {
+      name:  "reset"
+      number:  2
+      label:  LABEL_OPTIONAL
+      type:  TYPE_BOOL
+      json_name:  "reset"
+    }
+  }
+  message_type:  {
+    name:  "QueryStatsResponse"
+    field:  {
+      name:  "stat"
+      number:  1
+      label:  LABEL_REPEATED
+      type:  TYPE_MESSAGE
+      type_name:  ".xray.app.stats.command.Stat"
+      json_name:  "stat"
+    }
+  }
+  options:  {
+    go_package:  "marzgo/internal/xray/wire"
+  }
+  syntax:  "proto3"
+}
