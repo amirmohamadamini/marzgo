@@ -61,7 +61,7 @@ func TestPanelConfigEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer srv.Close()
-			addr, stop := startPanelRPC(t, srv, transport, python, root, dir)
+			addr, stop := startPanelRPC(t, srv, transport, dir)
 			defer stop()
 			cmd := exec.CommandContext(ctx, python, script, root, transport, strconv.Itoa(addr.Port), origin.Listener.Addr().String(), "unix://"+api, bin)
 			cmd.Dir = dir

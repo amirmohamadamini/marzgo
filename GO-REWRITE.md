@@ -1,6 +1,6 @@
 # Marzgo implementation and verification
 
-Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go node with Xray as an external process. The inherited Python node remains the behavior reference and rollback image. The repository includes standalone checks with the unchanged panel and a disposable database. [Deployment and rollback](README.md)
+Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go node with Xray as an external process. The historical checkout at `5e24fd0007dde9082b980d41a6a2ac1d8f84a81e` preserves the Python behavior reference and its rollback image definition. The repository includes standalone checks with the unchanged panel and a disposable database. [Deployment and rollback](README.md)
 
 ## Compatibility traps
 
@@ -12,13 +12,13 @@ Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go nod
 
 ## Existing evidence and repeatable comparisons
 
-The panel and node proto files matched byte for byte at the start of this fork. CI runs the Python reference suite. Compare the same fixture on both implementations, including invalid snapshots that must leave prior state intact.
+The panel and node proto files matched byte for byte at the start of this fork. Go tests check recorded discovery and credential vectors and verify that invalid snapshots leave prior state intact.
 
 The checked-in [config-save test](integration/config_test.go) exercises 3,000 users on three inbounds. Earlier Python runs observed the last user accessible after 5.63 seconds over plaintext and 5.31 seconds over TLS. The [standalone tests](integration/standalone_test.go) cover panel reconnect, database-backed discovery and live proxy requests over both transports.
 
 For protocol parity, include the standard gRPC Health service, client-stream half-close, unknown-backend status, destructive stats reads across cancellation, and duplicate or unknown inbound tags. For credential parity, pin vectors for both XXH128 and PLAIN generation. A UUID built from the XXH128 digest must preserve its bytes, including the version and variant bits that UUID constructors sometimes overwrite.
 
-Go tests pin eight serialized VLESS, VMess, Trojan and Shadowsocks account messages from the reference across PLAIN and XXH128. The integration fixture covers both panel transports with matching subscription credentials, and the TLS tests reject missing or untrusted client certificates. CI checks the entrypoint of each image, authenticates to the node, calls discovery, registers a PLAIN or XXH128 account as configured, and reaches a loopback origin through a fresh WebSocket/TLS proxy connection. Both images use the same Compose service and mounts.
+Go tests pin eight serialized VLESS, VMess, Trojan and Shadowsocks account messages from the reference across PLAIN and XXH128. The integration fixture covers both panel transports with matching subscription credentials, and the TLS tests reject missing or untrusted client certificates. CI builds the Go image, authenticates to the node, registers a user and reaches a loopback origin through a fresh WebSocket/TLS proxy connection.
 
 ## Testing decoded snapshots
 
@@ -45,9 +45,9 @@ The incremental user stream skips a rejected update and continues with the next 
 
 The panel adapter schedules retries for uncertain operations and finishes accepted updates after cancellation. Before retrying an uncertain add, the reconciler removes the possibly installed account. This matters for Shadowsocks, whose validator permits duplicate adds for the same email. `TestShadowsocksLostAddReply` verifies one account after repair and zero after revocation against the real Xray process.
 
-The Xray adapter uses the Python descriptors shipped with this fork. To refresh those descriptors and the two Python management service stubs, run `uv run marznode/backends/xray/api/proto/compile.py` with Go installed. The generator pins the schema version that matches the inherited wire contract. The Xray executable version is pinned separately in the Dockerfiles. To regenerate the Go wire bindings, install `protoc`, Python protobuf and `protoc-gen-go` at the version of `google.golang.org/protobuf` in `go.mod`. With both executables on PATH, run `python internal/xray/wire/generate.py` and inspect the generated diff.
+The checked-in descriptor set at `internal/xray/wire/xray.prototxt` captures the Xray v1.8.13 wire subset. Run `go generate ./internal/xray/wire` to regenerate the bindings with the protobuf module version in `go.mod`. Check reproducibility with `git diff --exit-code -- internal/xray/wire`. The Dockerfile pins the Xray runtime separately.
 
-On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. Repeat the Python comparison in this workspace with `PYTHONPATH=. ../test-env/bin/python ../marzgo-python-reference.py` from this checkout. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment.
+On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment.
 
 ## Panel membership RPCs
 
@@ -55,9 +55,10 @@ The Go panel adapter registers the upstream `marznode.MarzService` wire contract
 
 Verification uses the unmodified Marzneshin clients from panel revision `d3b25e23` and disposable SQLite state. The default Go executable implements all eight RPCs, including config read/restart, backend status, streaming logs and destructive traffic accounting.
 
-Run the panel membership fixture from this checkout. Set the three paths to the panel source, an interpreter with its dependencies installed, and the Xray executable:
+Run the panel membership fixture from this checkout. Check out the legacy node repository at `5e24fd0007dde9082b980d41a6a2ac1d8f84a81e` in `../marzgo-legacy`. The compatibility fixtures use its panel clients alongside the pinned Marzneshin checkout and its installed dependencies.
 
 ```sh
+PANEL_FIXTURES_DIR="$(realpath ../marzgo-legacy/integration)" \
 PANEL_ROOT="$(realpath ../marzneshin)" \
 PANEL_PYTHON="$(realpath -s ../panel-db-env/bin/python)" \
 XRAY_BIN="$(realpath ../xray)" \
@@ -70,7 +71,7 @@ The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib 
 
 ## Traffic accounting
 
-`FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. Both runtimes retain valid usage when another row is malformed.
+`FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. Marzgo retains valid usage when another row is malformed.
 
 Create the serving gRPC instance with `Server.GRPCServer`. It tracks when grpc-go finishes writing each stats response. One poll owns the batch at a time. Panel cancellation lets the bounded Xray read finish. After a locally detected failed response, the next poll receives the retained batch before the node reads newer counters. Retained batches live in memory. The protocol has no acknowledgement of a panel database commit, so a lost Xray reply after reset, a node crash or a failure after a successful local send can still lose accounting data.
 
@@ -103,7 +104,7 @@ With the panel and Xray fixture variables set as above, repeat this gate with `g
 
 The default Go service preflights the configured inventory before serving and registers the standard gRPC health service. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Run the node](README.md#run-the-node)
 
-Test the discovery contract with `MARZNODE_PYTHON=/path/to/reference/venv/bin/python go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
+Test the recorded discovery vectors with `go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
 
 ### Live subscriptions
 

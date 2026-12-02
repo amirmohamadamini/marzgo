@@ -3,15 +3,6 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install .
-      - run: python -m unittest discover -s tests -v
   go-test:
     runs-on: ubuntu-latest
     steps:
@@ -21,22 +12,57 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
-  compose-test:
+      - run: go generate ./internal/xray/wire && git diff --exit-code -- internal/xray/wire
+  panel-test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        runtime: [go, python]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: marzneshin/marzneshin
+          ref: d3b25e23c4977c63eacc6aca591e0cdf0c2bcd68
+          path: .fixtures/panel
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5e24fd0007dde9082b980d41a6a2ac1d8f84a81e
+          path: .fixtures/legacy
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install .
+      - name: Run real panel and Xray integration tests
+        run: |
+          python -m venv "$RUNNER_TEMP/panel-venv"
+          export PANEL_PYTHON="$RUNNER_TEMP/panel-venv/bin/python"
+          export PANEL_ROOT="$GITHUB_WORKSPACE/.fixtures/panel"
+          export PANEL_FIXTURES_DIR="$GITHUB_WORKSPACE/.fixtures/legacy/integration"
+          "$PANEL_PYTHON" -m pip install -r "$PANEL_ROOT/requirements.txt"
+          curl --fail --location --silent --show-error \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
+            -o "$RUNNER_TEMP/xray.zip"
+          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
+            "$RUNNER_TEMP/xray.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
+          export XRAY_BIN="$RUNNER_TEMP/xray/xray"
+          chmod +x "$XRAY_BIN"
+          go test -race -count=1 -v ./integration
+  compose-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: Build and authenticate the node
         env:
           SERVICE_ADDRESS: 127.0.0.1
           SERVICE_PORT: "25980"
-          RUNTIME: ${{ matrix.runtime }}
+          AUTH_GENERATION_ALGORITHM: xxh128
+          MARZGO_COMPOSE_SMOKE_PROJECT: marzgo-ci
         run: |
           export MARZGO_DATA_DIR="$RUNNER_TEMP/marzgo-node"
           mkdir -m 700 "$MARZGO_DATA_DIR"
@@ -57,24 +83,13 @@ jobs:
                   certificateFile:"/var/lib/marznode/proxy.pem",
                   keyFile:"/var/lib/marznode/proxy.key"}]}}
             }]' xray_config.json > "$MARZGO_DATA_DIR/xray_config.json"
-          compose=(docker compose -p marzgo-ci)
-          if [[ "$RUNTIME" == python ]]; then compose+=(-f compose.python.yml); fi
+          compose=(docker compose -p "$MARZGO_COMPOSE_SMOKE_PROJECT")
           trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
-          if [[ "$RUNTIME" == go ]]; then
-            ./scripts/marzgoctl check -p marzgo-ci
-            ./scripts/marzgoctl start -p marzgo-ci
-          else
-            "${compose[@]}" build
-            "${compose[@]}" up --no-build -d
-          fi
+          ./scripts/marzgoctl check -p "$MARZGO_COMPOSE_SMOKE_PROJECT"
+          ./scripts/marzgoctl start -p "$MARZGO_COMPOSE_SMOKE_PROJECT"
           executable=$("${compose[@]}" exec -T marznode readlink /proc/1/exe)
-          if [[ "$RUNTIME" == go ]]; then
-            test "$executable" = /usr/local/bin/marzgo
-          else
-            [[ "$executable" == /usr/local/bin/python3* ]]
-          fi
-          python integration/compose_smoke.py "${compose[@]}" exec -T marznode \
-            /usr/local/bin/xray run -c /var/lib/marznode/probe.json
+          test "$executable" = /usr/local/bin/marzgo
+          go test -count=1 -v ./integration -run '^TestComposeImage$'
           handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
             -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
             -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)

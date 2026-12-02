@@ -1,15 +1,10 @@
 *
 !go.mod
 !go.sum
-!requirements.txt
-!marznode.py
 !cmd/
 cmd/**/*.*
 !cmd/**/*.go
 !internal/
 internal/**/*.*
 !internal/**/*.go
-!marznode/
-marznode/**/*.*
-!marznode/**/*.py
 **/*_test.go

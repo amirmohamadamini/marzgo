@@ -1,0 +1,15 @@
+[
+  {
+    "tag": "vmess HTTP",
+    "protocol": "vmess",
+    "port": 2086,
+    "network": "tcp",
+    "tls": "none",
+    "sni": [],
+    "host": [],
+    "path": null,
+    "header_type": "http",
+    "flow": null,
+    "is_fallback": false
+  }
+]

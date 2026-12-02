@@ -1,6 +1,6 @@
 # Marzgo
 
-Marzgo connects the Marzneshin panel to Xray. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](#run-the-node)** for a new node or **[migration](#migrate-an-existing-python-node)** to keep an existing node’s subscriptions and panel entry.
+Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](#run-the-node)** for a new node or **[migration](#migrate-an-existing-python-node)** to keep an existing node’s subscriptions and panel entry.
 
 ## Get the code
 
@@ -78,7 +78,7 @@ docker compose -p marzgo-go rm --stop --force marznode &&
   docker update --restart="$old_restart" "$old_container"
 ```
 
-Verify panel health, inventory and a fresh client connection. Re-enable the original deployment automation. If discovery already removed host or service associations, recover those from the panel backup. For a missing original container or the bundled Python fallback, see [rollback options](OPERATIONS.md#rollback).
+Verify panel health, inventory and a fresh client connection. Re-enable the original deployment automation. If discovery already removed host or service associations, recover those from the panel backup. For a missing original container or a rollback using the historical checkout, see [rollback options](OPERATIONS.md#rollback).
 
 ## Xray configuration and subscriptions
 
