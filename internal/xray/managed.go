@@ -305,9 +305,8 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 	}
 
 	// A partial replay or failed save still requires a fresh old generation.
-	rollback := ctx
 	if launched && m.running() {
-		if drainErr := m.drain(rollback); drainErr != nil {
+		if drainErr := m.drain(ctx); drainErr != nil {
 			slog.Warn("failed to collect usage during Xray rollback", "error", drainErr)
 		}
 	}
@@ -316,7 +315,7 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	restoreErr := m.launch(rollback, m.generation.runtime)
+	restoreErr := m.launch(ctx, m.generation.runtime)
 	if restoreErr == nil {
 		restoreErr = replay(slices.Collect(maps.Keys(m.profiles)))
 	}
