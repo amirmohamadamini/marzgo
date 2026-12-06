@@ -17,11 +17,17 @@ type watcherBackend struct {
 	running  bool
 	attempts atomic.Int32
 	changed  bool
+	reloads  int
 }
 
 func (b *watcherBackend) Running() bool             { return b.running }
 func (b *watcherBackend) Exited() <-chan struct{}   { return b.exited }
 func (b *watcherBackend) CertificatesChanged() bool { return b.changed }
+func (b *watcherBackend) ReloadCertificates(_ context.Context, replay func([]string) error) error {
+	b.reloads++
+	b.changed = false
+	return replay([]string{"one"})
+}
 func (b *watcherBackend) Recover(ctx context.Context, replay func([]string) error) error {
 	if b.attempts.Add(1) == 1 {
 		return errors.New("recovery failed")
@@ -66,15 +72,6 @@ func TestWatchBackendRetries(t *testing.T) {
 func TestWatchCertificates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := &watcherBackend{running: true, changed: true}
-		calls := 0
-		b.restart = func(_ context.Context, cfg string, replay func([]string) error) error {
-			calls++
-			if cfg != "" {
-				t.Fatal("expected reload from disk")
-			}
-			b.changed = false
-			return replay([]string{"one"})
-		}
 		s, err := New(b)
 		if err != nil {
 			t.Fatal(err)
@@ -83,8 +80,8 @@ func TestWatchCertificates(t *testing.T) {
 		s.WatchCertificates(time.Minute)
 		time.Sleep(3 * time.Minute)
 		synctest.Wait()
-		if calls != 1 {
-			t.Fatalf("reload calls = %d", calls)
+		if b.reloads != 1 {
+			t.Fatalf("reload calls = %d", b.reloads)
 		}
 	})
 }
@@ -117,6 +114,52 @@ func TestWatchBackendManualRestartRestoresHealth(t *testing.T) {
 		synctest.Wait()
 		if !healthy.Load() || b.attempts.Load() != 0 {
 			t.Fatalf("health=%v, recovery attempts=%d", healthy.Load(), b.attempts.Load())
+		}
+	})
+}
+
+func TestRestartNotificationsPreserveRecoveryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &watcherBackend{exited: make(chan struct{}), running: true}
+		s, err := New(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var healthy atomic.Bool
+		s.WatchBackend(true, 10*time.Second, healthy.Store)
+		synctest.Wait()
+		s.notifyRestart()
+		synctest.Wait()
+		if len(s.backendRestarted) != 0 {
+			t.Fatal("healthy watcher left a restart notification pending")
+		}
+		b.running = false
+		close(b.exited)
+		synctest.Wait()
+		for range 3 {
+			time.Sleep(3 * time.Second)
+			s.notifyRestart()
+			synctest.Wait()
+		}
+		if b.attempts.Load() != 0 {
+			t.Fatal("recovery started before configured interval")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if b.attempts.Load() != 1 {
+			t.Fatal("restart notifications postponed the first recovery")
+		}
+		time.Sleep(19 * time.Second)
+		s.notifyRestart()
+		synctest.Wait()
+		if b.attempts.Load() != 1 {
+			t.Fatal("notification shortened retry backoff")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if b.attempts.Load() != 2 || !healthy.Load() {
+			t.Fatal("retry did not restore health at its original deadline")
 		}
 	})
 }

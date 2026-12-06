@@ -46,6 +46,7 @@ type Backend interface {
 	Restart(context.Context, string, func([]string) error) error
 	Recover(context.Context, func([]string) error) error
 	CertificatesChanged() bool
+	ReloadCertificates(context.Context, func([]string) error) error
 	Exited() <-chan struct{}
 }
 
