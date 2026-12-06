@@ -143,10 +143,6 @@ func run(ctx context.Context, check bool) error {
 	if version == nil {
 		return errors.New("unrecognized Xray version output")
 	}
-	source, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
 	if os.Getenv("XRAY_API_ADDRESS") != "" {
 		slog.Warn("XRAY_API_ADDRESS is obsolete; using a private Unix socket")
 	}
@@ -160,9 +156,6 @@ func run(ctx context.Context, check bool) error {
 		return err
 	}
 	defer backend.Close()
-	if backend.Config() != string(source) {
-		return errors.New("Xray config changed during discovery")
-	}
 	inventory := backend.Inventory()
 	autoRestart, err := envBool("XRAY_RESTART_ON_FAILURE", false)
 	if err != nil {
