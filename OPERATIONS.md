@@ -8,12 +8,15 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 
 | Setting | Compose default | When to change it |
 | --- | --- | --- |
+| `MARZGO_IMAGE` | `docker.io/amirmohamadamini/marzgo:latest` | Pin a release, for example `amirmohamadamini/marzgo:sha-1a2b3c4` or a `1.2.3` version tag, or use the GitHub mirror `ghcr.io/amirmohamadamini/marzgo`. |
 | `MARZGO_DATA_DIR` | `/var/lib/marznode` | Use a different host data directory. |
 | `SERVICE_ADDRESS`, `SERVICE_PORT` | `0.0.0.0`, `53042` | Choose the management bind address and port. Set the panel entry to the reachable address and port. |
 | `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |
 | `AUTH_GENERATION_ALGORITHM` | `xxh128` | Match the panel’s value. Set `plain` only if the panel uses PLAIN credentials. |
 | `SSL_CERT_FILE`, `SSL_KEY_FILE`, `SSL_CLIENT_CERT_FILE` | `server.cert`, `server.key`, `client.pem` under `/var/lib/marznode` | Use a different path inside the container or preserve an existing certificate mount. |
 | `XRAY_API_ADDRESS` | Obsolete | Marzgo generates an owner-only directory for the internal Xray Unix socket. Existing loopback addresses in the source are replaced in memory. Remove this environment setting when upgrading. |
+
+CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub and GHCR after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKERHUB_TOKEN` repository secret holding a Docker Hub access token with write access.
 
 The [Compose file](compose.yml) sets the Xray executable, asset and source paths under `environment`. Use a Compose override to change those container paths or add mounts. Keep the source in a writable mounted directory if operators will save edits from the panel.
 
@@ -83,11 +86,11 @@ Assign the staged copy to the container user with `sudo chown -hR 10001:10001 /v
 
 Carry over the management bind address and port, the panel connection mode, the credential algorithm and any custom VLESS REALITY flow. For example, a Python node bundled with Marzneshin can use `SERVICE_ADDRESS=127.0.0.1` and `INSECURE=true` with the panel’s `grpcio` backend. Set those values explicitly if that is your current setup. Keep the same panel node entry and address throughout the cutover.
 
-From the new checkout, build and check the Go image while Python is still serving. Include any custom Compose options on every line. Compare the tagged Xray inbounds in the candidate source with the recorded inventory before proceeding. For a rehearsal, use an isolated panel and candidate node with separate data and unused ports. Verify discovery, service assignments and a fresh proxy connection there before using the existing panel entry.
+From the new checkout, pull and check the Go image while Python is still serving. Include any custom Compose options on every line. Compare the tagged Xray inbounds in the candidate source with the recorded inventory before proceeding. For a rehearsal, use an isolated panel and candidate node with separate data and unused ports. Verify discovery, service assignments and a fresh proxy connection there before using the existing panel entry.
 
 ```sh
 project=marzgo-go
-docker compose -p "$project" build marznode
+docker compose -p "$project" pull marznode
 docker compose -p "$project" run --rm --no-deps marznode -check
 ```
 
@@ -135,7 +138,8 @@ docker compose -p "$project" -f compose.python.yml logs --tail=50 marznode
 Verify panel health, inventory and a fresh proxy connection once the panel resynchronizes. To switch back to Go, return to the Go checkout and reuse the same project and its Go Compose files.
 
 ```sh
-docker compose -p "$project" up -d --build --force-recreate marznode
+docker compose -p "$project" pull marznode &&
+  docker compose -p "$project" up -d --no-build --force-recreate marznode
 ```
 
 ## Xray configuration and subscriptions

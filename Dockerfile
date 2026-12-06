@@ -1,10 +1,12 @@
-FROM golang:1.25-alpine AS builder
+# Cross-compile natively; only the final stage runs under emulation for other platforms.
+FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
+ARG TARGETOS TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ cmd/
 COPY internal/ internal/
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /out/marzgo ./cmd/marzgo
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /out/marzgo ./cmd/marzgo
 
 FROM ghcr.io/xtls/xray-core:26.11.9 AS xray
 

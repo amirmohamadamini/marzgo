@@ -11,8 +11,9 @@ Run from your Marzgo checkout:
 
 Run init as root to stage files for the container's UID and GID 10001.
 Set MARZGO_DATA_DIR in your Compose environment if you choose a custom path.
-check builds the image and runs preflight while the existing node can serve.
-start checks the built image and starts only the marznode service.
+check pulls the image (MARZGO_IMAGE, default amirmohamadamini/marzgo:latest)
+and runs preflight while the existing node can serve.
+start checks the local image and starts only the marznode service.
 Use the same Compose project, env file and override files for both commands.
 HELP
 }
@@ -55,7 +56,7 @@ case "${1:-}" in
         action=$1
         shift
         if [ "$action" = check ]; then
-            docker compose "$@" build marznode
+            docker compose "$@" pull marznode
         fi
         docker compose "$@" run --rm --no-deps marznode -check
         if [ "$action" = start ]; then
