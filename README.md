@@ -1,6 +1,6 @@
 # Marzgo
 
-Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry.
+Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry. To deploy with only Docker and the Docker Hub image, without access to this repository, use **[Deploy from Docker Hub](docs/docker-hub.md)**.
 
 ## Get the code
 

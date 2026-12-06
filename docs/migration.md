@@ -1,6 +1,6 @@
 # Migrate an existing Python Marznode to Go
 
-This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections.
+This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections. Without access to this repository, follow [Deploy from Docker Hub](docker-hub.md#migrate-from-the-python-marznode) instead.
 
 ## Upgrade an existing Marzgo container
 
