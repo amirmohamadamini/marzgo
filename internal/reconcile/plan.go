@@ -1,5 +1,4 @@
-// Package snapshot prepares desired user memberships for reconciliation.
-package snapshot
+package reconcile
 
 import (
 	"fmt"
@@ -22,10 +21,8 @@ func (e UnknownTagsError) Error() string {
 	return fmt.Sprintf("unknown inbound tags: %q", []string(e))
 }
 
-// PlanCold prepares the ordered targets of a full RepopulateUsers snapshot
-// when both stored users and prior targets are empty. Backend reconciliation
-// happens after this step and must also process targets with no tags.
-func PlanCold(users []Target, knownTags map[string]struct{}) ([]Target, error) {
+// Plan validates all inbound tags and deduplicates users and tags before reconciliation.
+func Plan(users []Target, knownTags map[string]struct{}) ([]Target, error) {
 	missing := make(map[string]struct{})
 	for _, user := range users {
 		for _, tag := range user.Tags {

@@ -16,7 +16,7 @@ func describeSource(source []byte, version string) (*wire.Backend, map[string]Ac
 	if err != nil {
 		return nil, nil, err
 	}
-	return Xray(cfg, version)
+	return Xray(cfg, version, "xtls-rprx-vision")
 }
 
 const profile = `{"inbounds":[
@@ -225,8 +225,11 @@ const realitySource = `{"inbounds":[
 
 func TestReality(t *testing.T) {
 	for _, flow := range []string{"xtls-rprx-vision", ""} {
-		t.Setenv("XRAY_VLESS_REALITY_FLOW", flow)
-		b, profiles, err := describeSource([]byte(realitySource), "")
+		cfg, err := DecodeSource([]byte(realitySource))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, profiles, err := Xray(cfg, "", flow)
 		if err != nil || profiles["vision"] != (AccountProfile{Protocol: "vless", Flow: flow}) || profiles["grpc"].Flow != "" {
 			t.Fatalf("%v %v", profiles, err)
 		}
@@ -246,14 +249,15 @@ func TestReality(t *testing.T) {
 }
 
 func TestDecodeSource(t *testing.T) {
-	source := []byte(`{"value": 9223372036854775809, "literal":"// and # and \" and ,}", // comment
-	"other":[1,2, # a trailing comma
+	source := []byte(`{"value": 9223372036854775809, "literal":"/* */ and // and # and \" and ,}", // comment
+	/* block with ", } and //
+       on two lines */ "other":[1,2, # a trailing comma
 	],}`)
 	cfg, err := DecodeSource(source)
-	if err != nil || cfg["value"] != json.Number("9223372036854775809") || cfg["literal"] != `// and # and " and ,}` {
+	if err != nil || cfg["value"] != json.Number("9223372036854775809") || cfg["literal"] != `/* */ and // and # and " and ,}` {
 		t.Fatalf("%v %v", cfg, err)
 	}
-	for _, invalid := range []string{`{} {}`, `{}trailing`, `null`, `[]`, `{"a":1,,}`, `{"a":"x}`, `{"a":1/* block */}`} {
+	for _, invalid := range []string{`{} {}`, `{}trailing`, `null`, `[]`, `{"a":1,,}`, `{"a":"x}`, `{"a":1/* unclosed}`, `{"a":1/* split */2}`} {
 		if _, err := DecodeSource([]byte(invalid)); err == nil {
 			t.Errorf("accepted input %q", invalid)
 		}

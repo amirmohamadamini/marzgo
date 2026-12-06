@@ -18,13 +18,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"marzgo/internal/discovery"
 	"marzgo/internal/reconcile"
-	"marzgo/internal/snapshot"
 	"marzgo/internal/xray"
 )
 
@@ -37,13 +37,16 @@ const (
 
 type measuredBackend struct {
 	*xray.Client
+	mu            sync.Mutex
 	adds, removes int
 	dropNextAdd   bool
 }
 
-func (b *measuredBackend) Add(ctx context.Context, u snapshot.Target, tag string) error {
-	b.adds++
+func (b *measuredBackend) Add(ctx context.Context, u reconcile.Target, tag string) error {
 	err := b.Client.Add(ctx, u, tag)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.adds++
 	if err == nil && b.dropNextAdd {
 		b.dropNextAdd = false
 		return fmt.Errorf("%w: dropped acknowledgement after Xray applied add", reconcile.ErrUncertain)
@@ -51,8 +54,10 @@ func (b *measuredBackend) Add(ctx context.Context, u snapshot.Target, tag string
 	return err
 }
 
-func (b *measuredBackend) Remove(ctx context.Context, u snapshot.Target, tag string) error {
+func (b *measuredBackend) Remove(ctx context.Context, u reconcile.Target, tag string) error {
+	b.mu.Lock()
 	b.removes++
+	b.mu.Unlock()
 	return b.Client.Remove(ctx, u, tag)
 }
 
@@ -78,10 +83,10 @@ func TestLiveXray(t *testing.T) {
 	defer cancel()
 
 	const n = 5000
-	users := make([]snapshot.Target, n)
+	users := make([]reconcile.Target, n)
 	for i := range users {
 		id := uint32(i + 1)
-		users[i] = snapshot.Target{
+		users[i] = reconcile.Target{
 			ID:       id,
 			Username: fmt.Sprintf("user%d", i),
 			Key:      fmt.Sprintf("00000000-0000-0000-0000-%012x", id),
@@ -102,7 +107,7 @@ func TestLiveXray(t *testing.T) {
 	}
 	checkCount := func(want int) {
 		t.Helper()
-		if got := xrayUserCount(t, ctx, bin, api); got != want {
+		if got := xrayUserCount(t, ctx, bin, api, "vpn0"); got != want {
 			t.Fatalf("Xray user count: got %d; want %d", got, want)
 		}
 	}
@@ -159,27 +164,27 @@ func TestShadowsocksLostAddReply(t *testing.T) {
 	}
 	defer client.Close()
 	r := reconcile.New(&measuredBackend{Client: client, dropNextAdd: true}, map[string]struct{}{"vpn0": {}})
-	user := snapshot.Target{ID: 17, Username: "test", Key: "standalone-password", Tags: []string{"vpn0"}}
+	user := reconcile.Target{ID: 17, Username: "test", Key: "standalone-password", Tags: []string{"vpn0"}}
 	if err := r.Update(t.Context(), user); !errors.Is(err, reconcile.ErrUncertain) {
 		t.Fatalf("expected lost reply, got %v", err)
 	}
 	if err := r.Retry(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if n := xrayUserCount(t, t.Context(), bin, api); n != 1 {
+	if n := xrayUserCount(t, t.Context(), bin, api, "vpn0"); n != 1 {
 		t.Fatalf("after retry Xray holds %d accounts, want one", n)
 	}
 	if err := r.ApplySnapshot(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if n := xrayUserCount(t, t.Context(), bin, api); n != 0 {
+	if n := xrayUserCount(t, t.Context(), bin, api, "vpn0"); n != 0 {
 		t.Fatalf("after revocation Xray still holds %d accounts", n)
 	}
 }
 
-func xrayUserCount(t *testing.T, ctx context.Context, bin, api string) int {
+func xrayUserCount(t *testing.T, ctx context.Context, bin, api, tag string) int {
 	t.Helper()
-	out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+api, "-tag=vpn0").Output()
+	out, err := exec.CommandContext(ctx, bin, "api", "inboundusercount", "--server="+api, "-tag="+tag).Output()
 	if err != nil {
 		if e, ok := err.(*exec.ExitError); ok {
 			t.Fatalf("Xray user count: %v, %s", err, e.Stderr)

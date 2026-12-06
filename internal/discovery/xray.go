@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -15,7 +14,7 @@ import (
 
 // Xray describes every tagged inbound the Python node manages, in source
 // order. Return no inventory if a managed entry cannot be described safely.
-func Xray(cfg map[string]any, version string) (*wire.Backend, map[string]AccountProfile, error) {
+func Xray(cfg map[string]any, version, flow string) (*wire.Backend, map[string]AccountProfile, error) {
 	if err := CanonicalKeys(cfg, "inbounds"); err != nil {
 		return nil, nil, err
 	}
@@ -35,7 +34,7 @@ func Xray(cfg map[string]any, version string) (*wire.Backend, map[string]Account
 		if !ok {
 			return nil, nil, fmt.Errorf("Xray inbounds[%d] must be an object", i)
 		}
-		entry, profile, err := describe(in, tags)
+		entry, profile, err := describe(in, tags, flow)
 		if err != nil {
 			return nil, nil, fmt.Errorf("Xray inbounds[%d]: %w", i, err)
 		}
@@ -59,7 +58,7 @@ func CanonicalKeys(obj map[string]any, names ...string) error {
 	return nil
 }
 
-func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountProfile, error) {
+func describe(in map[string]any, tags map[string]bool, flow string) (*wire.Inbound, AccountProfile, error) {
 	var profile AccountProfile
 	if err := CanonicalKeys(in, "tag", "protocol", "port", "settings", "streamSettings"); err != nil {
 		return nil, profile, err
@@ -117,7 +116,7 @@ func describe(in map[string]any, tags map[string]bool) (*wire.Inbound, AccountPr
 	default:
 		return nil, profile, errors.New("invalid inbound port")
 	}
-	if err := streamFields(in["streamSettings"], fields, &profile); err != nil {
+	if err := streamFields(in["streamSettings"], fields, &profile, flow); err != nil {
 		return nil, profile, err
 	}
 	if profile.Protocol == "shadowsocks" {
@@ -203,7 +202,7 @@ var networks = map[string]string{
 	"http": "http", "ws": "ws", "websocket": "ws", "httpupgrade": "httpupgrade", "quic": "quic",
 }
 
-func streamFields(value any, fields map[string]any, profile *AccountProfile) error {
+func streamFields(value any, fields map[string]any, profile *AccountProfile, flow string) error {
 	if value == nil {
 		return nil
 	}
@@ -236,7 +235,7 @@ func streamFields(value any, fields map[string]any, profile *AccountProfile) err
 	case "tls":
 		fields["tls"] = "tls"
 	case "reality":
-		if err := realityFields(stream["realitySettings"], fields, profile); err != nil {
+		if err := realityFields(stream["realitySettings"], fields, profile, flow); err != nil {
 			return err
 		}
 	default:
@@ -323,7 +322,7 @@ func streamFields(value any, fields map[string]any, profile *AccountProfile) err
 	return nil
 }
 
-func realityFields(value any, fields map[string]any, profile *AccountProfile) error {
+func realityFields(value any, fields map[string]any, profile *AccountProfile, flow string) error {
 	var settings struct {
 		PrivateKey  string   `json:"privateKey"`
 		ServerNames []string `json:"serverNames"`
@@ -351,10 +350,6 @@ func realityFields(value any, fields map[string]any, profile *AccountProfile) er
 		fields["sid"] = settings.ShortIDs[0]
 	}
 	if profile.Protocol == "vless" && fields["network"] == "tcp" {
-		flow, ok := os.LookupEnv("XRAY_VLESS_REALITY_FLOW")
-		if !ok {
-			flow = "xtls-rprx-vision"
-		}
 		fields["flow"], profile.Flow = flow, flow
 	}
 	return nil

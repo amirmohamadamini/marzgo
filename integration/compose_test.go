@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,14 +109,11 @@ func checkComposeProxy(t *testing.T, project, data, credential string) {
 		}]
 	}`, ports[0], credential)
 	release()
-	if err := os.WriteFile(filepath.Join(data, "probe.json"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
-
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "exec", "-T", "marznode",
-		"/usr/local/bin/xray", "run", "-c", "/var/lib/marznode/probe.json")
+		"/usr/local/bin/xray", "run", "-c", "stdin:")
 	cmd.Dir = ".."
+	cmd.Stdin = strings.NewReader(config)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		cancel()

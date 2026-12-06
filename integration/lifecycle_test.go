@@ -114,6 +114,50 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 		_, err := client.RepopulateUsers(ctx, &wire.UsersData{UsersData: []*wire.UserData{u}})
 		return err
 	}
+	edit := func(cfg string) error {
+		_, err := client.RestartBackend(ctx, &wire.RestartBackendRequest{BackendName: "xray", Config: &wire.BackendConfig{Configuration: cfg}})
+		return err
+	}
+	// A static account occupies the panel email only on "keep". The same
+	// user's confirmed access on "old" must survive a save and keep its usage.
+	conflict := source([]string{"keep", "old"}, []int{keepPort, oldPort}, `{"id":"abcdef00-0000-0000-0000-000000000000","email":"7.alice"}`)
+	if err := edit(conflict); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncUsers("old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncUsers("keep", "old"); status.Code(err) != codes.Unknown {
+		t.Fatalf("expected duplicate rejection: %v", err)
+	}
+	credential := strings.ReplaceAll(id, "-", "")
+	before := checkVLESS(t, address(oldPort), originPort, credential, true)
+	if err := edit(conflict); err != nil {
+		t.Fatalf("rejected tag blocked save: %v", err)
+	}
+	checkVLESS(t, address(keepPort), originPort, credential, false)
+	after := checkVLESS(t, address(oldPort), originPort, credential, true)
+	total := uint64(0)
+	for deadline := time.Now().Add(3 * time.Second); total < uint64(before+after) && time.Now().Before(deadline); {
+		stats, err := client.FetchUsersStats(ctx, &wire.Empty{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range stats.UsersStats {
+			if row.Uid == 7 {
+				total += row.Usage
+			}
+		}
+		if total < uint64(before+after) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if total != uint64(before+after) {
+		t.Fatalf("usage across save = %d, want %d", total, before+after)
+	}
+	if err := edit(original); err != nil {
+		t.Fatal(err)
+	}
 	if err := syncUsers("keep", "old"); err != nil {
 		t.Fatal(err)
 	}
@@ -122,10 +166,6 @@ func TestStandaloneInventoryAndRecovery(t *testing.T) {
 	}
 	probe(keepPort, true)
 	probe(oldPort, true)
-	edit := func(cfg string) error {
-		_, err := client.RestartBackend(ctx, &wire.RestartBackendRequest{BackendName: "xray", Config: &wire.BackendConfig{Configuration: cfg}})
-		return err
-	}
 	tags := []string{"keep", "new"}
 	newPorts := []int{replacementPort, oldPort}
 	if err := edit(source(tags, newPorts, `{"id":"abcdef00-0000-0000-0000-000000000000","email":"7.alice"}`)); status.Code(err) != codes.Unknown {

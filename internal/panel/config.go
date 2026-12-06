@@ -3,8 +3,8 @@ package panel
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
-	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -36,6 +36,7 @@ func (s *Server) RestartBackend(ctx context.Context, req *wire.RestartBackendReq
 		return nil, err
 	}
 	err := s.users.Restart(ctx, s.ctx, s.backend.Running, func(lifetime context.Context, replay func([]string) error) error {
+		defer s.notifyRestart()
 		return s.backend.Restart(lifetime, req.GetConfig().GetConfiguration(), replay)
 	})
 	if err != nil {
@@ -67,12 +68,7 @@ func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.Mar
 	defer stop()
 	defer cancel()
 	err := s.backend.StreamLogs(ctx, req.GetIncludeBuffer(), func(line string) error {
-		// LogLine is a protobuf string. The Python service rejects invalid
-		// UTF-8 and reports a generic failure without including the raw line.
-		if !utf8.ValidString(line) {
-			return status.Error(codes.Unknown, "Internal Server Error")
-		}
-		return stream.Send(&wire.LogLine{Line: line})
+		return stream.Send(&wire.LogLine{Line: strings.ToValidUTF8(line, "\uFFFD")})
 	})
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()
@@ -82,25 +78,37 @@ func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.Mar
 
 // WatchBackend restores a failed child from the saved source and in-memory
 // panel intent. A concurrent manual restart can satisfy recovery first.
-func (s *Server) WatchBackend(interval time.Duration) {
+func (s *Server) WatchBackend(autoRestart bool, interval time.Duration, health func(bool)) {
 	s.retries.Go(func() {
 		for {
-			select {
-			case <-s.ctx.Done():
-				return
-			case <-s.backend.Exited():
-			}
-			for delay := interval; !s.backend.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
+			exited := s.backend.Exited()
+			if s.backend.Running() {
+				health(true)
 				select {
 				case <-s.ctx.Done():
 					return
-				case <-time.After(delay):
+				case <-exited:
+				}
+				continue
+			}
+			health(false)
+			for delay := interval; !s.backend.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
+				var retry <-chan time.Time
+				if autoRestart {
+					retry = time.After(delay)
+				}
+				select {
+				case <-s.ctx.Done():
+					return
+				case <-s.backendRestarted:
+					continue
+				case <-retry:
 				}
 				err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
 					if s.backend.Running() {
 						return nil
 					}
-					return s.backend.Restart(ctx, "", replay)
+					return s.backend.Recover(ctx, replay)
 				})
 				if err != nil && s.ctx.Err() == nil {
 					slog.Warn("Xray recovery failed", "error", err)
@@ -108,4 +116,38 @@ func (s *Server) WatchBackend(interval time.Duration) {
 			}
 		}
 	})
+}
+
+func (s *Server) WatchCertificates(interval time.Duration) {
+	s.retries.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if !s.backend.Running() || !s.backend.CertificatesChanged() {
+				continue
+			}
+			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
+				if !s.backend.Running() || !s.backend.CertificatesChanged() {
+					return nil
+				}
+				defer s.notifyRestart()
+				return s.backend.Restart(ctx, "", replay)
+			})
+			if err != nil && s.ctx.Err() == nil {
+				slog.Warn("Xray TLS certificate reload failed", "error", err)
+			}
+		}
+	})
+}
+
+func (s *Server) notifyRestart() {
+	select {
+	case s.backendRestarted <- struct{}{}:
+	default:
+	}
 }

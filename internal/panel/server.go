@@ -19,20 +19,20 @@ import (
 
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/reconcile"
-	"marzgo/internal/snapshot"
 )
 
 // Server serves the current inventory and user state of its running backend.
 type Server struct {
 	wire.UnimplementedMarzServiceServer
-	name      string
-	users     *reconcile.Reconciler
-	backend   Backend
-	ctx       context.Context
-	usageGate chan struct{}
-	pending   *wire.UsersStats // protected by usageGate through the response write
-	cancel    context.CancelFunc
-	retries   sync.WaitGroup
+	name             string
+	users            *reconcile.Reconciler
+	backend          Backend
+	ctx              context.Context
+	backendRestarted chan struct{}
+	usageGate        chan struct{}
+	pending          *wire.UsersStats // protected by usageGate through the response write
+	cancel           context.CancelFunc
+	retries          sync.WaitGroup
 }
 
 type Backend interface {
@@ -44,6 +44,8 @@ type Backend interface {
 	Running() bool
 	StreamLogs(context.Context, bool, func(string) error) error
 	Restart(context.Context, string, func([]string) error) error
+	Recover(context.Context, func([]string) error) error
+	CertificatesChanged() bool
 	Exited() <-chan struct{}
 }
 
@@ -73,12 +75,13 @@ func New(backend Backend) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		name:      item.GetName(),
-		users:     reconcile.New(backend, tags),
-		backend:   backend,
-		ctx:       ctx,
-		usageGate: make(chan struct{}, 1),
-		cancel:    cancel,
+		name:             item.GetName(),
+		users:            reconcile.New(backend, tags),
+		backend:          backend,
+		ctx:              ctx,
+		usageGate:        make(chan struct{}, 1),
+		backendRestarted: make(chan struct{}, 1),
+		cancel:           cancel,
 	}
 	s.retries.Go(func() {
 		s.users.RunRetries(ctx)
@@ -97,9 +100,9 @@ func (s *Server) FetchBackends(context.Context, *wire.Empty) (*wire.BackendsResp
 }
 
 // target preserves the proto3 defaults, including the default User when absent.
-func target(data *wire.UserData) snapshot.Target {
+func target(data *wire.UserData) reconcile.Target {
 	u := data.GetUser()
-	t := snapshot.Target{ID: u.GetId(), Username: u.GetUsername(), Key: u.GetKey(), Tags: make([]string, len(data.GetInbounds()))}
+	t := reconcile.Target{ID: u.GetId(), Username: u.GetUsername(), Key: u.GetKey(), Tags: make([]string, len(data.GetInbounds()))}
 	for i, inbound := range data.GetInbounds() {
 		t.Tags[i] = inbound.GetTag()
 	}
@@ -125,7 +128,7 @@ func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
 			// The retry worker already handles uncertain backend replies.
 			if !reconcile.IsUncertain(err) {
 				reason := "backend rejected membership"
-				var tags snapshot.UnknownTagsError
+				var tags reconcile.UnknownTagsError
 				if errors.As(err, &tags) {
 					reason = "unknown inbound tag"
 				}
@@ -136,7 +139,7 @@ func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
 }
 
 func (s *Server) RepopulateUsers(ctx context.Context, data *wire.UsersData) (*wire.Empty, error) {
-	users := make([]snapshot.Target, len(data.GetUsersData()))
+	users := make([]reconcile.Target, len(data.GetUsersData()))
 	for i, user := range data.GetUsersData() {
 		users[i] = target(user)
 	}
@@ -150,7 +153,7 @@ func panelError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return status.FromContextError(ctx.Err()).Err()
 	}
-	var tags snapshot.UnknownTagsError
+	var tags reconcile.UnknownTagsError
 	if errors.As(err, &tags) {
 		quoted := make([]string, len(tags))
 		for i, tag := range tags {

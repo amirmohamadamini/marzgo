@@ -26,10 +26,10 @@ Run the following from the repository root with the Go version specified in `go.
 
 ```sh
 go test ./...
-go test -bench=BenchmarkPlanCold -benchmem ./internal/snapshot
+go test -bench=BenchmarkPlan -benchmem ./internal/reconcile
 ```
 
-`internal/snapshot.PlanCold` takes decoded users and the current inbound tag inventory. It prepares desired memberships when both stored users and prior targets are empty. The benchmarks use 3,000 and 10,000 synthetic users with three memberships apiece. The reconciliation package applies those targets to a running backend.
+`reconcile.Plan` validates decoded user updates and full snapshots against the current inbound tags before membership changes begin. Cold snapshots apply independent users with up to eight workers. Each worker preserves the order of changes for one user. A rejected account leaves other users eligible to run. The benchmarks use 3,000 and 10,000 synthetic users with three memberships apiece. The reconciliation package applies those targets to a running backend.
 
 ## Running VLESS membership integration
 
@@ -48,6 +48,8 @@ The panel adapter schedules retries for uncertain operations and finishes accept
 The checked-in descriptor set at `internal/xray/wire/xray.prototxt` captures the Xray v1.8.13 wire subset. Run `go generate ./internal/xray/wire` to regenerate the bindings with the protobuf module version in `go.mod`. Check reproducibility with `git diff --exit-code -- internal/xray/wire`. The Dockerfile pins the Xray runtime separately.
 
 On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment.
+
+With `XRAY_BIN` set, `go test -count=1 -v ./integration -run '^TestLargeLiveSnapshot$'` measures a cold snapshot of 10,000 users across three VLESS inbounds and checks the installed count on each inbound. The timing covers node-to-Xray reconciliation. Panel transport and subscription connections run in separate tests.
 
 ## Panel membership RPCs
 
@@ -83,13 +85,13 @@ The panel allows five seconds for the entire save, including the Xray restart, b
 
 The Go node parses the original source and derives both panel discovery and protocol-specific account profiles for each generation. It injects its private Unix-socket API and usage counters into the process configuration. The panel reads back the saved source. A config save can change transport settings, add or retire tags, and change the protocol on an existing tag.
 
-Each generation snapshots its TLS certificate and key material during preflight where applicable. When renewing files at the same mounted paths, restart Xray from the panel. A failed launch or user replay attempts to restore the last working runtime and its users.
+Each generation snapshots its TLS certificate and key material during preflight where applicable. The node polls watched certificate and key files every minute. It validates the candidate before replacing Xray, so a partially written pair leaves the working generation serving. A failed launch or user replay attempts to restore the last working runtime and its users.
 
 A valid replacement must pass Xray's config test, start its management API and restore user access before the source file is replaced. If launch, replay or persistence fails after the old core stops, the backend attempts to restore the old config and users. Open proxy connections can drop on restart. Draining Xray counters before shutdown preserves the observed deltas. Traffic that arrives between the final read and process exit can still escape accounting.
 
 The integration fixture runs the upstream config-save route handler, both panel transports and a disposable database. It checks source readback, panel health and fresh proxy access independently.
 
-An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. A healthy Xray instance also stays in service while a user's desired state is unresolved, since replacing it would require replaying that same unresolved change on both the candidate and rollback generations.
+An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. Uncertain or deferred user changes hold a live replacement until they settle. A definite credential rejection allows the save to proceed. After a child crash, an unreadable or invalid disk configuration triggers replay against the last working in-memory generation.
 
 Config reads show the source currently on disk. After an external edit, fetch the file again before saving a correction from the panel. Xray resolves relative certificate and log paths from the node process’s working directory. Go’s `DEBUG` setting controls logging verbosity.
 
@@ -102,7 +104,7 @@ With the panel and Xray fixture variables set as above, repeat this gate with `g
 
 ## Standalone Go deployment
 
-The default Go service preflights the configured inventory before serving and registers the standard gRPC health service. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Run the node](README.md#run-the-node)
+The standard gRPC health service reports Xray availability, including while automatic recovery is disabled. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Run the node](README.md#run-the-node)
 
 Test the recorded discovery vectors with `go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
 

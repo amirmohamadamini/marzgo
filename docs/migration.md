@@ -2,6 +2,19 @@
 
 This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections.
 
+## Upgrade an existing Marzgo container
+
+The current image runs as UID and GID `10001`. If your existing image ran as root, back up the mounted data, pause edits and stop the old service before changing ownership. Run these commands from the existing checkout with its usual Compose options. Substitute your effective `MARZGO_DATA_DIR` when it differs from the default. With UID remapping, use the host IDs mapped to container UID and GID `10001`.
+
+```sh
+docker compose stop marznode
+sudo chown -hR 10001:10001 /var/lib/marznode
+sudo chmod 0700 /var/lib/marznode
+./scripts/marzgoctl check && ./scripts/marzgoctl start
+```
+
+For any additional mounts, grant the container user access to the config, certificate and key files and their mounted parent directories. The config directory and any directory where Marzgo generates management keys must be writable. Keep keys private and ensure any renewal job preserves the container's read access.
+
 ## 1️⃣ Record the live node
 
 In **Nodes**, open the existing entry for this host and record its current address, management port and connection backend. Record the Xray backend name, exact inbound tags and each tag’s host and service assignments. Marzneshin removes tags that disappear during discovery, along with their associations. Move any sing-box or Hysteria users to working Xray inbounds and verify their connections before proceeding.
@@ -54,7 +67,7 @@ The old example sets `SSL_CERT_FILE=./server.cert` and `SSL_KEY_FILE=./server.ke
 docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert"
 docker cp "$old_container:/app/server.key" "$backup_dir/server.key"
 chmod 0600 "$backup_dir/server.key"
-sudo install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
 ```
 
 For an existing **grpcio** plaintext deployment, retain the live bind address and plaintext mode. Keep access restricted to the existing trusted network path.
@@ -74,6 +87,15 @@ AUTH_GENERATION_ALGORITHM=xxh128
 Set `SERVICE_ADDRESS` to the live address if it differs. Use `INSECURE=true` only for the existing plaintext `grpcio` setup. Match the old node’s effective credential algorithm and preserve any custom `XRAY_VLESS_REALITY_FLOW`. Carry over custom management certificate paths if you use them instead of the default names. See the [Compose settings](../OPERATIONS.md#compose-settings).
 
 ## 6️⃣ Build and preflight while Python is serving
+
+Give the container user access to the staged copy. These Linux host commands assume a Docker Engine with no UID remapping.
+
+```sh
+sudo chown -hR 10001:10001 /var/lib/marzgo
+sudo chmod 0700 /var/lib/marzgo
+```
+
+For extra mounts, grant UID `10001` search access to mounted parent directories and read access to configs, certificates and keys. Keep private keys owner-only where possible. If a separate service renews proxy TLS files, arrange for renewed files to be readable by the same container user.
 
 Use a different Compose project name from the Python deployment. This example uses `marzgo-go`.
 

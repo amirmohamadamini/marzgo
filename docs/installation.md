@@ -41,7 +41,7 @@ The bundled example accepts VMess over TCP on port `2086` without transport TLS.
 ./scripts/marzgoctl init /var/lib/marznode /root/marzgo/xray_config.json /root/panel.pem
 ```
 
-The helper creates `/var/lib/marznode` and copies the inputs to `xray_config.json` and `client.pem`. It requires a new directory. For an existing installation, use the [migration guide](migration.md).
+The helper creates a new, private `/var/lib/marznode` directory and copies the inputs to `xray_config.json` and `client.pem`. It assigns the directory and files to the container user and group, both numbered `10001`. For an existing installation, see the [migration guide](migration.md#upgrade-an-existing-marzgo-container).
 
 ## 5️⃣ Set the management port to 5566
 
@@ -61,7 +61,7 @@ docker compose -p marzgo-go ps
 docker compose -p marzgo-go logs --tail=50 marznode
 ```
 
-The check builds the image and validates your configuration. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start.
+The check builds the image and validates your configuration. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start. Docker retains up to three log files of about 50 MB each for the service.
 
 ## 7️⃣ Connect the existing panel
 

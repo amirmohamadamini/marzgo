@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,12 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"marzgo/internal/xray/wire"
 )
 
 func TestManagedReadiness(t *testing.T) {
@@ -136,6 +143,17 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 			t.Fatalf("accepted invalid or conflicting external edit: %v", err)
 		}
 	}
+	if err := m.process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-m.done
+	replayed := false
+	if err := m.Recover(t.Context(), func(tags []string) error {
+		replayed = len(tags) == 1 && tags[0] == "vpn"
+		return nil
+	}); err != nil || !replayed || !m.Running() || m.Config() != active {
+		t.Fatalf("recover frozen runtime: %v, replayed=%v", err, replayed)
+	}
 	if disk, err := m.ReadConfig(); err != nil || disk != "invalid" {
 		t.Fatalf("editor should see external source: %q, %v", disk, err)
 	}
@@ -149,5 +167,75 @@ func TestManagedReplayAndPersistenceRollback(t *testing.T) {
 	replays := 0
 	if err := m.Restart(t.Context(), "", func([]string) error { replays++; return nil }); err != nil || replays != 1 || m.Config() != edited {
 		t.Fatalf("reload from disk: %v, replays=%d", err, replays)
+	}
+}
+
+// A shell child consumes each generation while the fake management API
+// accepts readiness probes and fails destructive counter reads.
+func TestRecoverAfterSourceDisappears(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "core.json")
+	source := `{"inbounds":[{"tag":"vpn","protocol":"vless","port":50123,"settings":{"decryption":"none"}}]}`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "xray")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nif [ \"$2\" = -test ]; then cat >/dev/null; exit 0; fi\ncat >launched.json && exec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := PrepareManaged(t.Context(), binary, path, filepath.Join(dir, "api.sock"), "plain", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	expectedRuntime := bytes.Clone(m.generation.runtime)
+	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
+		var req wire.QueryStatsRequest
+		if err := stream.RecvMsg(&req); err != nil {
+			return err
+		}
+		if req.GetReset_() {
+			return status.Error(codes.Unavailable, "injected traffic read failure")
+		}
+		runtime, err := os.ReadFile("launched.json")
+		if err != nil || !bytes.Equal(runtime, expectedRuntime) {
+			return status.Error(codes.Unavailable, "waiting for child to consume tested runtime")
+		}
+		return stream.SendMsg(&wire.QueryStatsResponse{})
+	}))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop()
+	go server.Serve(l)
+	m.Client.Close()
+	m.Client, err = New(l.Addr().String(), "plain", m.generation.profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restart(t.Context(), "", func([]string) error { return nil }); err != nil {
+		t.Fatalf("restart with failed usage drain: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-m.done
+	if err := os.Remove("launched.json"); err != nil {
+		t.Fatal(err)
+	}
+	replayed := false
+	if err := m.Recover(t.Context(), func(tags []string) error {
+		replayed = len(tags) == 1 && tags[0] == "vpn"
+		return nil
+	}); err != nil || !replayed || !m.Running() {
+		t.Fatalf("missing source recovery: %v, replayed=%v", err, replayed)
 	}
 }
