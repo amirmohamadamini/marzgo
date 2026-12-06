@@ -80,40 +80,40 @@ func (s *Server) StreamBackendLogs(req *wire.BackendLogsRequest, stream wire.Mar
 // panel intent. A concurrent manual restart can satisfy recovery first.
 func (s *Server) WatchBackend(autoRestart bool, interval time.Duration, health func(bool)) {
 	s.retries.Go(func() {
+		delay := interval
+		var retry <-chan time.Time
 		for {
 			exited := s.backend.Exited()
-			if s.backend.Running() {
-				health(true)
-				select {
-				case <-s.ctx.Done():
-					return
-				case <-exited:
-				}
-				continue
-			}
-			health(false)
-			for delay := interval; !s.backend.Running(); delay = 2 * min(15*time.Second, max(time.Second/2, delay)) {
-				var retry <-chan time.Time
-				if autoRestart {
+			running := s.backend.Running()
+			health(running)
+			if running {
+				delay, retry = interval, nil
+			} else {
+				exited = nil // The stopped generation's exit channel is already closed.
+				if autoRestart && retry == nil {
 					retry = time.After(delay)
 				}
-				select {
-				case <-s.ctx.Done():
-					return
-				case <-s.backendRestarted:
-					continue
-				case <-retry:
-				}
-				err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
-					if s.backend.Running() {
-						return nil
-					}
-					return s.backend.Recover(ctx, replay)
-				})
-				if err != nil && s.ctx.Err() == nil {
-					slog.Warn("Xray recovery failed", "error", err)
-				}
 			}
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-exited:
+				continue
+			case <-s.backendRestarted:
+				// Recheck health without moving a pending recovery deadline.
+				continue
+			case <-retry:
+			}
+			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
+				if s.backend.Running() {
+					return nil
+				}
+				return s.backend.Recover(ctx, replay)
+			})
+			if err != nil && s.ctx.Err() == nil {
+				slog.Warn("Xray recovery failed", "error", err)
+			}
+			delay, retry = 2*min(15*time.Second, max(time.Second/2, delay)), nil
 		}
 	})
 }
@@ -136,7 +136,7 @@ func (s *Server) WatchCertificates(interval time.Duration) {
 					return nil
 				}
 				defer s.notifyRestart()
-				return s.backend.Restart(ctx, "", replay)
+				return s.backend.ReloadCertificates(ctx, replay)
 			})
 			if err != nil && s.ctx.Err() == nil {
 				slog.Warn("Xray TLS certificate reload failed", "error", err)

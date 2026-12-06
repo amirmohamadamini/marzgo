@@ -149,7 +149,7 @@ func (m *Managed) Config() string {
 }
 
 type generation struct {
-	certFiles map[string]os.FileInfo
+	certFiles map[string]tlsFileState
 	runtime   []byte
 	inventory *panelwire.Backend
 	profiles  map[string]discovery.AccountProfile
@@ -171,7 +171,7 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 	if err := configureRuntime(fields, m.address); err != nil {
 		return generation{}, err
 	}
-	certFiles := make(map[string]os.FileInfo)
+	certFiles := make(map[string]tlsFileState)
 	if err := snapshotTLS(fields, profiles, certFiles); err != nil {
 		return generation{}, err
 	}
@@ -291,13 +291,58 @@ func (m *Managed) restart(ctx context.Context, config string, replay func([]stri
 		}
 		defer os.Remove(staged)
 	}
+	return m.replace(ctx, next, replay, func() error {
+		current, err := os.ReadFile(m.path)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, saved) {
+			return errors.New("Xray source changed on disk during restart")
+		}
+		if staged != "" {
+			if err := os.Chmod(staged, mode); err != nil {
+				return err
+			}
+			if err := os.Rename(staged, m.path); err != nil {
+				if errors.Is(err, syscall.EBUSY) {
+					return fmt.Errorf("cannot replace mounted Xray config file (EBUSY); mount its parent directory instead: %w", err)
+				}
+				return err
+			}
+		}
+		m.source, m.observed = config, config
+		return nil
+	})
+}
+
+// ReloadCertificates prepares the active source with the current PEM files.
+// A pending external config edit remains available for the panel to fetch.
+func (m *Managed) ReloadCertificates(ctx context.Context, replay func([]string) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || replay == nil {
+		return errors.New("certificate reload requires an open managed core and a replay callback")
+	}
+	if !m.running() {
+		return nil
+	}
+	next, err := m.prepare(ctx, m.source)
+	if err != nil {
+		return err
+	}
+	return m.replace(ctx, next, replay, nil)
+}
+
+// replace runs under m.mu. A panel config edit must also commit its source
+// before the new runtime becomes the rollback generation.
+func (m *Managed) replace(ctx context.Context, next generation, replay func([]string) error, commitSource func() error) error {
 	if m.running() {
 		if err := m.drain(ctx); err != nil {
 			slog.Warn("failed to collect usage before Xray restart", "error", err)
 		}
 	}
 	m.stop()
-	err = m.launch(ctx, next.runtime)
+	err := m.launch(ctx, next.runtime)
 	launched := err == nil
 	if launched {
 		m.profiles = next.profiles
@@ -306,24 +351,11 @@ func (m *Managed) restart(ctx context.Context, config string, replay func([]stri
 	if err == nil && !m.running() {
 		err = errors.New("Xray exited during user replay")
 	}
-	if err == nil {
-		current, readErr := os.ReadFile(m.path)
-		if readErr != nil {
-			err = readErr
-		} else if !bytes.Equal(current, saved) {
-			err = errors.New("Xray source changed on disk during restart")
-		}
-	}
-	if err == nil && staged != "" {
-		if err = os.Chmod(staged, mode); err == nil {
-			err = os.Rename(staged, m.path)
-			if errors.Is(err, syscall.EBUSY) {
-				err = fmt.Errorf("cannot replace mounted Xray config file (EBUSY); mount its parent directory instead: %w", err)
-			}
-		}
+	if err == nil && commitSource != nil {
+		err = commitSource()
 	}
 	if err == nil {
-		m.source, m.observed, m.generation = config, config, next
+		m.generation = next
 		return nil
 	}
 

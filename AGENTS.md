@@ -21,6 +21,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 - Keep VLESS, VMess, Trojan and classic Shadowsocks PLAIN/XXH128 credentials compatible with existing clients. Shadowsocks accepts duplicate adds for the same email, so remove the uncertain membership before retrying. Distinguish a confirmed change from a lost backend reply, especially across quota resets, key rotation and backend replay.
 - In Go, a rejected incremental `SyncUsers` update must leave the stream usable for later additions and quota resets. The full snapshot still requires validation before any membership changes.
 - Marzgo manages Xray through a Unix socket in an owner-only directory. Keep this internal endpoint separate from the panel-facing gRPC listener.
+- Certificate renewal must preserve uncommitted disk edits. Reinstalling identical PEM files must keep the running child and its connections.
 - A config save has a five-second panel deadline that includes the follow-up discovery and full user snapshot. Test the stored source, backend readiness and fresh proxy access after a valid and a rejected edit.
 - `StreamBackendLogs` must replay the requested history and keep delivering live Xray output across backend replacement. Replace invalid UTF-8 in log lines and continue streaming. A slow or disconnected viewer must allow Xray and other viewers to keep running.
 - A destructive traffic-counter read needs a single owner. Test what happens if two panel polls overlap or a caller disappears after the backend resets its counters.
