@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -13,7 +14,7 @@ import (
 
 // Freeze valid PEM pairs for this Xray generation. File rotation between
 // preflight and launch cannot change the tested bytes or break rollback.
-func snapshotTLS(fields map[string]any, profiles map[string]discovery.AccountProfile) error {
+func snapshotTLS(fields map[string]any, profiles map[string]discovery.AccountProfile, files map[string]os.FileInfo) error {
 	inbounds, _ := fields["inbounds"].([]any)
 	for i, value := range inbounds {
 		in, _ := value.(map[string]any)
@@ -34,7 +35,7 @@ func snapshotTLS(fields map[string]any, profiles map[string]discovery.AccountPro
 		}
 		for j, value := range certs {
 			cert, _ := value.(map[string]any)
-			certPEM, err := readPEM(cert, "certificate")
+			certPEM, err := readPEM(cert, "certificate", files)
 			if err != nil {
 				return fmt.Errorf("Xray inbounds[%d] certificate[%d]: %w", i, j, err)
 			}
@@ -47,7 +48,7 @@ func snapshotTLS(fields map[string]any, profiles map[string]discovery.AccountPro
 				}
 				continue
 			}
-			keyPEM, err := readPEM(cert, "key")
+			keyPEM, err := readPEM(cert, "key", files)
 			if err != nil {
 				return fmt.Errorf("Xray inbounds[%d] certificate[%d]: %w", i, j, err)
 			}
@@ -104,13 +105,23 @@ func websocketTLS(stream, settings map[string]any) error {
 	return errors.New("WebSocket TLS requires http/1.1 in alpn")
 }
 
-func readPEM(cert map[string]any, field string) ([]byte, error) {
+func readPEM(cert map[string]any, field string, files map[string]os.FileInfo) ([]byte, error) {
 	if path, exists := cert[field+"File"]; exists {
 		name, _ := path.(string)
 		if name == "" {
 			return nil, fmt.Errorf("TLS %sFile must be a path", field)
 		}
-		data, err := os.ReadFile(name)
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, fmt.Errorf("cannot open TLS %sFile", field)
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("cannot stat TLS %sFile", field)
+		}
+		files[name] = info
+		data, err := io.ReadAll(f)
 		if err != nil {
 			return nil, fmt.Errorf("cannot read TLS %sFile", field)
 		}
@@ -130,4 +141,16 @@ func readPEM(cert map[string]any, field string) ([]byte, error) {
 		pem.WriteByte('\n')
 	}
 	return []byte(pem.String()), nil
+}
+
+func (m *Managed) CertificatesChanged() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for path, old := range m.generation.certFiles {
+		info, err := os.Stat(path)
+		if err != nil || info.Size() != old.Size() || !info.ModTime().Equal(old.ModTime()) || !os.SameFile(info, old) {
+			return true
+		}
+	}
+	return false
 }

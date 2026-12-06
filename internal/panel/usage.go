@@ -3,7 +3,6 @@ package panel
 import (
 	"context"
 	"log/slog"
-	"math"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -16,7 +15,7 @@ import (
 // GRPCServer registers the inherited service and observes the transport result
 // of unary responses. Its caller owns Serve and Stop.
 func (s *Server) GRPCServer(opts ...grpc.ServerOption) *grpc.Server {
-	rpc := grpc.NewServer(append([]grpc.ServerOption{grpc.MaxRecvMsgSize(math.MaxInt32), grpc.StatsHandler(usageTransport{s})}, opts...)...)
+	rpc := grpc.NewServer(append([]grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.StatsHandler(usageTransport{s})}, opts...)...)
 	wire.RegisterMarzServiceServer(rpc, s)
 	return rpc
 }

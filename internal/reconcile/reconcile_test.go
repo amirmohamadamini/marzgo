@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"marzgo/internal/snapshot"
 )
 
 type account struct {
@@ -19,13 +18,16 @@ type account struct {
 }
 
 type memoryBackend struct {
+	mu       sync.Mutex
 	accounts map[account]string
 	calls    []string
 	before   func(verb, tag string) error
 	after    func(verb, tag string) error
 }
 
-func (b *memoryBackend) mutate(verb string, user snapshot.Target, tag string) error {
+func (b *memoryBackend) mutate(verb string, user Target, tag string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.calls = append(b.calls, fmt.Sprintf("%s %d.%s %s", verb, user.ID, user.Username, tag))
 	if b.before != nil {
 		if err := b.before(verb, tag); err != nil {
@@ -36,7 +38,7 @@ func (b *memoryBackend) mutate(verb string, user snapshot.Target, tag string) er
 	_, exists := b.accounts[a]
 	if verb == "add" {
 		if exists {
-			return ErrExists
+			return errors.New("account already exists")
 		}
 		b.accounts[a] = user.Key
 	} else {
@@ -51,18 +53,18 @@ func (b *memoryBackend) mutate(verb string, user snapshot.Target, tag string) er
 	return nil
 }
 
-func (b *memoryBackend) Add(_ context.Context, user snapshot.Target, tag string) error {
+func (b *memoryBackend) Add(_ context.Context, user Target, tag string) error {
 	return b.mutate("add", user, tag)
 }
 
-func (b *memoryBackend) Remove(_ context.Context, user snapshot.Target, tag string) error {
+func (b *memoryBackend) Remove(_ context.Context, user Target, tag string) error {
 	return b.mutate("remove", user, tag)
 }
 
-func fixture() (*Reconciler, *memoryBackend, snapshot.Target) {
+func fixture() (*Reconciler, *memoryBackend, Target) {
 	b := &memoryBackend{accounts: map[account]string{}}
 	r := New(b, map[string]struct{}{"one": {}, "two": {}, "three": {}})
-	return r, b, snapshot.Target{ID: 5, Username: "anna", Key: "original", Tags: []string{"one", "two"}}
+	return r, b, Target{ID: 5, Username: "anna", Key: "original", Tags: []string{"one", "two"}}
 }
 
 func requireOK(t *testing.T, err error) {
@@ -83,10 +85,10 @@ func requireCalls(t *testing.T, b *memoryBackend, want ...string) {
 func TestSnapshotAndIncrementalChanges(t *testing.T) {
 	ctx := context.Background()
 	r, b, u := fixture()
-	requireOK(t, r.ApplySnapshot(ctx, []snapshot.Target{u}))
+	requireOK(t, r.ApplySnapshot(ctx, []Target{u}))
 	requireCalls(t, b, "add 5.anna one", "add 5.anna two")
 	requireOK(t, r.Update(ctx, u))
-	requireOK(t, r.ApplySnapshot(ctx, []snapshot.Target{u}))
+	requireOK(t, r.ApplySnapshot(ctx, []Target{u}))
 	requireCalls(t, b)
 
 	u.Tags = []string{"three", "one", "three"}
@@ -99,7 +101,7 @@ func TestSnapshotAndIncrementalChanges(t *testing.T) {
 		t.Fatal("rotation left stale credential")
 	}
 	u.Username = "renamed"
-	requireOK(t, r.ApplySnapshot(ctx, []snapshot.Target{u}))
+	requireOK(t, r.ApplySnapshot(ctx, []Target{u}))
 	requireCalls(t, b, "remove 5.anna three", "remove 5.anna one", "add 5.renamed three", "add 5.renamed one")
 
 	requireOK(t, r.ApplySnapshot(ctx, nil))
@@ -117,9 +119,9 @@ func TestInvalidSnapshotPreservesStateAndIntent(t *testing.T) {
 	r, b, u := fixture()
 	requireOK(t, r.Update(ctx, u))
 	b.calls = nil
-	duplicate := snapshot.Target{ID: 12, Tags: []string{"bad"}}
-	err := r.ApplySnapshot(ctx, []snapshot.Target{duplicate, {ID: 12, Tags: []string{"one"}}})
-	var missing snapshot.UnknownTagsError
+	duplicate := Target{ID: 12, Tags: []string{"bad"}}
+	err := r.ApplySnapshot(ctx, []Target{duplicate, {ID: 12, Tags: []string{"one"}}})
+	var missing UnknownTagsError
 	if !errors.As(err, &missing) {
 		t.Fatalf("invalid snapshot: %v", err)
 	}
@@ -135,14 +137,14 @@ func TestInvalidSnapshotPreservesStateAndIntent(t *testing.T) {
 func TestLostAddReplyRetainsPartialProgressAndRetriesHealthyUsersIndependently(t *testing.T) {
 	ctx := context.Background()
 	r, b, u := fixture()
-	other := snapshot.Target{ID: 2, Username: "other", Key: "another", Tags: []string{"three"}}
+	other := Target{ID: 2, Username: "other", Key: "another", Tags: []string{"three"}}
 	b.after = func(verb, tag string) error {
 		if tag == "two" {
 			return fmt.Errorf("reply lost: %w", ErrUncertain)
 		}
 		return nil
 	}
-	err := r.ApplySnapshot(ctx, []snapshot.Target{u, other})
+	err := r.ApplySnapshot(ctx, []Target{u, other})
 	if !errors.Is(err, ErrUncertain) {
 		t.Fatalf("lost reply returned %v", err)
 	}
@@ -205,7 +207,7 @@ func TestLostRemoveReplyThenReenable(t *testing.T) {
 	}
 	b.calls = nil
 	b.after = nil
-	requireOK(t, r.ApplySnapshot(ctx, []snapshot.Target{u}))
+	requireOK(t, r.ApplySnapshot(ctx, []Target{u}))
 	requireCalls(t, b, "remove 5.anna one", "add 5.anna one")
 	if len(b.accounts) != 2 {
 		t.Fatal(b.accounts)
@@ -214,7 +216,7 @@ func TestLostRemoveReplyThenReenable(t *testing.T) {
 
 func TestPermanentAddErrorDoesNotAuthorizeRemoval(t *testing.T) {
 	ctx := context.Background()
-	for _, err := range []error{ErrExists, errors.New("validation failed"), errors.New("duplicate for other email")} {
+	for _, err := range []error{errors.New("validation failed"), errors.New("duplicate for other email")} {
 		t.Run(err.Error(), func(t *testing.T) {
 			r, b, u := fixture()
 			b.before = func(verb, tag string) error { return err }
@@ -264,7 +266,7 @@ func TestColdSnapshotSerializesIncrementalUpdateAndHonorsCancellation(t *testing
 		return nil
 	}
 	cold := make(chan error, 1)
-	go func() { cold <- r.ApplySnapshot(ctx, []snapshot.Target{u}) }()
+	go func() { cold <- r.ApplySnapshot(ctx, []Target{u}) }()
 	<-started
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -272,7 +274,7 @@ func TestColdSnapshotSerializesIncrementalUpdateAndHonorsCancellation(t *testing
 		t.Fatalf("blocked canceled snapshot returned %v", err)
 	}
 	revoked := make(chan error, 1)
-	go func() { revoked <- r.Update(ctx, snapshot.Target{ID: u.ID}) }()
+	go func() { revoked <- r.Update(ctx, Target{ID: u.ID}) }()
 	close(release)
 	requireOK(t, <-cold)
 	requireOK(t, <-revoked)
@@ -283,12 +285,12 @@ func TestCanceledInFlightMutationRetainsUnattemptedSnapshotIntent(t *testing.T) 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r, b, u := fixture()
-	other := snapshot.Target{ID: 1, Username: "other", Tags: []string{"three"}}
+	other := Target{ID: 1, Username: "other", Tags: []string{"three"}}
 	b.after = func(verb, tag string) error {
 		cancel()
 		return ctx.Err()
 	}
-	if err := r.ApplySnapshot(ctx, []snapshot.Target{u, other}); !errors.Is(err, context.Canceled) {
+	if err := r.ApplySnapshot(ctx, []Target{u, other}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("snapshot returned %v", err)
 	}
 	requireCalls(t, b, "add 5.anna one")
@@ -324,7 +326,7 @@ func TestPermanentRejectionAfterUncertainCleanupForgetsRemovedAccount(t *testing
 func TestCanceledSnapshotWorkerFinishesRemainingRevocations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r, b, u := fixture()
-		added := []snapshot.Target{u, {ID: 6, Username: "another", Tags: []string{"one"}}}
+		added := []Target{u, {ID: 6, Username: "another", Tags: []string{"one"}}}
 		requireOK(t, r.ApplySnapshot(context.Background(), added))
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -355,4 +357,67 @@ func TestCanceledSnapshotWorkerFinishesRemainingRevocations(t *testing.T) {
 			t.Fatalf("accounts remaining after retry: %v", b.accounts)
 		}
 	})
+}
+
+type snapshotProbe struct {
+	Backend
+	entered chan uint32
+	release chan struct{}
+}
+
+func (b *snapshotProbe) Add(ctx context.Context, u Target, _ string) error {
+	b.entered <- u.ID
+	select {
+	case <-b.release:
+		if u.ID == 0 {
+			return errors.New("credential rejected")
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestLargeSnapshotWorkers(t *testing.T) {
+	for _, cancelInFlight := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancelInFlight), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const size = 1024
+				b := &snapshotProbe{entered: make(chan uint32, size), release: make(chan struct{})}
+				r := New(b, map[string]struct{}{"one": {}})
+				users := make([]Target, size)
+				for i := range users {
+					users[i] = Target{ID: uint32(i), Tags: []string{"one"}}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- r.ApplySnapshot(ctx, users) }()
+				synctest.Wait()
+				if n := len(b.entered); n != 8 {
+					t.Fatalf("concurrent calls = %d, want 8", n)
+				}
+				if cancelInFlight {
+					cancel()
+				} else {
+					close(b.release)
+				}
+				err := <-done
+				if cancelInFlight {
+					if !errors.Is(err, context.Canceled) || len(b.entered) != 8 || len(r.deferred) != size {
+						t.Fatalf("canceled snapshot: err=%v attempted=%d deferred=%d", err, len(b.entered), len(r.deferred))
+					}
+					return
+				}
+				if err == nil || len(b.entered) != size || len(r.deferred) != 0 {
+					t.Fatalf("rejected snapshot: err=%v attempted=%d deferred=%d", err, len(b.entered), len(r.deferred))
+				}
+				for id, state := range r.users {
+					if state.dirty != (id == 0) {
+						t.Fatalf("user %d dirty=%v", id, state.dirty)
+					}
+				}
+			})
+		})
+	}
 }

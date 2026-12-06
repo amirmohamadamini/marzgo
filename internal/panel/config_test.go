@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"marzgo/internal/panel/wire"
+	"marzgo/internal/reconcile"
 )
 
 type lifecycleBackend struct {
@@ -151,8 +152,8 @@ func TestFailedCandidateReplaysDesiredUsersOnRollback(t *testing.T) {
 	}
 }
 
-func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
-	b := &lifecycleBackend{testBackend: testBackend{fail: map[uint32]error{2: errors.New("invalid credential")}}}
+func TestUncertainUserKeepsServingGeneration(t *testing.T) {
+	b := &lifecycleBackend{testBackend: testBackend{fail: map[uint32]error{2: reconcile.ErrUncertain}}}
 	s, err := New(b)
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
 	ctx := t.Context()
 	healthy := user(1, "one")
 	if _, err := s.RepopulateUsers(ctx, &wire.UsersData{UsersData: []*wire.UserData{healthy, user(2, "one")}}); err == nil {
-		t.Fatal("accepted invalid user")
+		t.Fatal("lost acknowledgement was swallowed")
 	}
 	calls := 0
 	b.restart = func(_ context.Context, config string, replay func([]string) error) error {
@@ -179,6 +180,29 @@ func TestUnresolvedUserKeepsServingGeneration(t *testing.T) {
 	}
 	if _, err := s.RestartBackend(ctx, req); err != nil || calls != 1 || !slices.Equal(b.adds, []uint32{1, 2, 1}) {
 		t.Fatalf("corrected snapshot restart err=%v calls=%d adds=%v", err, calls, b.adds)
+	}
+}
+
+func TestRejectedUserAllowsConfigSave(t *testing.T) {
+	b := &lifecycleBackend{testBackend: testBackend{fail: map[uint32]error{2: errors.New("invalid credential")}}}
+	s, err := New(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	users := &wire.UsersData{UsersData: []*wire.UserData{user(2, "one"), user(1, "one")}}
+	if _, err := s.RepopulateUsers(t.Context(), users); err == nil {
+		t.Fatal("accepted invalid credential")
+	}
+	b.restart = func(_ context.Context, _ string, replay func([]string) error) error {
+		return replay([]string{"one"})
+	}
+	req := &wire.RestartBackendRequest{BackendName: "xray", Config: &wire.BackendConfig{Configuration: "candidate"}}
+	if _, err := s.RestartBackend(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.adds, []uint32{2, 1, 1, 2}) {
+		t.Fatalf("expected both users to be attempted on both generations, got %v", b.adds)
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-// DecodeSource accepts the Python reference's # and // line comments and
+// DecodeSource accepts line comments (# and //), block comments, and
 // trailing commas. Keep json.Number so runtime edits preserve large integers.
 func DecodeSource(source []byte) (map[string]any, error) {
 	if !json.Valid(source) {
@@ -45,6 +45,18 @@ func uncomment(source []byte) []byte {
 		case ' ', '\t', '\r', '\n':
 			continue
 		case '#', '/':
+			if b == '/' && i+1 < len(out) && out[i+1] == '*' {
+				end := bytes.Index(out[i+2:], []byte("*/"))
+				if end < 0 {
+					return nil
+				}
+				end += i + len("/**/")
+				for j := i; j < end; j++ {
+					out[j] = ' '
+				}
+				i = end - 1
+				continue
+			}
 			if b == '#' || i+1 < len(out) && out[i+1] == '/' {
 				for i < len(out) && out[i] != '\n' {
 					out[i] = ' '

@@ -65,7 +65,7 @@ jobs:
           MARZGO_COMPOSE_SMOKE_PROJECT: marzgo-ci
         run: |
           export MARZGO_DATA_DIR="$RUNNER_TEMP/marzgo-node"
-          mkdir -m 700 "$MARZGO_DATA_DIR"
+          mkdir -m 750 "$MARZGO_DATA_DIR"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
             -addext 'subjectAltName=IP:127.0.0.1' \
             -keyout "$MARZGO_DATA_DIR/server.key" -out "$MARZGO_DATA_DIR/server.cert"
@@ -83,12 +83,15 @@ jobs:
                   certificateFile:"/var/lib/marznode/proxy.pem",
                   keyFile:"/var/lib/marznode/proxy.key"}]}}
             }]' xray_config.json > "$MARZGO_DATA_DIR/xray_config.json"
+          chmod 600 "$MARZGO_DATA_DIR/xray_config.json"
+          sudo chown -R "10001:$(id -g)" "$MARZGO_DATA_DIR"
           compose=(docker compose -p "$MARZGO_COMPOSE_SMOKE_PROJECT")
           trap '"${compose[@]}" logs; "${compose[@]}" down' EXIT
           ./scripts/marzgoctl check -p "$MARZGO_COMPOSE_SMOKE_PROJECT"
           ./scripts/marzgoctl start -p "$MARZGO_COMPOSE_SMOKE_PROJECT"
-          executable=$("${compose[@]}" exec -T marznode readlink /proc/1/exe)
-          test "$executable" = /usr/local/bin/marzgo
+          test "$("${compose[@]}" exec -T marznode cat /proc/1/comm)" = marzgo
+          "${compose[@]}" exec -T marznode grep -Eq '^Uid:[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001$' /proc/1/status
+          "${compose[@]}" exec -T marznode grep -Eq '^CapEff:[[:space:]]+0000000000000400$' /proc/1/status
           go test -count=1 -v ./integration -run '^TestComposeImage$'
           handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
             -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \

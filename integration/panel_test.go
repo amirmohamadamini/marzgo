@@ -152,7 +152,7 @@ func TestPanelMembership(t *testing.T) {
 						t.Fatalf("panel exited before Xray reached %d users: %v", want, panelErr)
 					default:
 					}
-					if xrayUserCount(t, ctx, bin, api) == want {
+					if xrayUserCount(t, ctx, bin, api, "vpn0") == want {
 						break
 					}
 					if time.Now().After(deadline) {

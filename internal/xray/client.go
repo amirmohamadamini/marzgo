@@ -23,7 +23,6 @@ import (
 
 	"marzgo/internal/discovery"
 	"marzgo/internal/reconcile"
-	"marzgo/internal/snapshot"
 	"marzgo/internal/xray/wire"
 	"marzgo/internal/xray/wire/shadowsocks"
 	"marzgo/internal/xray/wire/trojan"
@@ -131,7 +130,7 @@ func asciiDigit(r rune) rune {
 	return '0' + (r-first)%10
 }
 
-func emailOf(user snapshot.Target) string {
+func emailOf(user reconcile.Target) string {
 	return strconv.FormatUint(uint64(user.ID), 10) + "." + user.Username
 }
 
@@ -162,7 +161,7 @@ func accountFor(profile discovery.AccountProfile, key, algorithm string) (*wire.
 	}
 }
 
-func (c *Client) Add(ctx context.Context, user snapshot.Target, tag string) error {
+func (c *Client) Add(ctx context.Context, user reconcile.Target, tag string) error {
 	profile, ok := c.profiles[tag]
 	if !ok {
 		return fmt.Errorf("unknown Xray tag %q", tag)
@@ -175,7 +174,7 @@ func (c *Client) Add(ctx context.Context, user snapshot.Target, tag string) erro
 	return c.alter(ctx, tag, email, &wire.AddUserOperation{User: &wire.User{Email: email, Account: account}})
 }
 
-func (c *Client) Remove(ctx context.Context, user snapshot.Target, tag string) error {
+func (c *Client) Remove(ctx context.Context, user reconcile.Target, tag string) error {
 	if _, ok := c.profiles[tag]; !ok {
 		return fmt.Errorf("unknown Xray tag %q", tag)
 	}
@@ -214,13 +213,8 @@ func classify(err error, email string) error {
 	// Xray wraps membership errors in package/context prefixes. Compare the
 	// entire User clause before confirming an operation on this account.
 	_, detail, found := strings.Cut(s.Message(), "User ")
-	if found {
-		switch detail {
-		case email + " already exists.":
-			return errors.Join(reconcile.ErrExists, err)
-		case email + " not found.":
-			return errors.Join(reconcile.ErrNotFound, err)
-		}
+	if found && detail == email+" not found." {
+		return errors.Join(reconcile.ErrNotFound, err)
 	}
 	return err
 }

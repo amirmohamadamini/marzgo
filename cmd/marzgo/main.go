@@ -155,7 +155,7 @@ func run(ctx context.Context, check bool) error {
 		return err
 	}
 	defer os.RemoveAll(socketDir)
-	backend, err := xray.PrepareManaged(ctx, binary, path, filepath.Join(socketDir, "api.sock"), env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(version[1]))
+	backend, err := xray.PrepareManaged(ctx, binary, path, filepath.Join(socketDir, "api.sock"), env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(version[1]), env("XRAY_VLESS_REALITY_FLOW", "xtls-rprx-vision"))
 	if err != nil {
 		return err
 	}
@@ -169,8 +169,8 @@ func run(ctx context.Context, check bool) error {
 		return err
 	}
 	seconds, err := strconv.ParseInt(env("XRAY_RESTART_ON_FAILURE_INTERVAL", "0"), 10, 64)
-	if err != nil || seconds > math.MaxInt64/int64(time.Second) {
-		return errors.New("XRAY_RESTART_ON_FAILURE_INTERVAL requires an integer interval in seconds")
+	if err != nil || seconds < 0 || seconds > math.MaxInt64/int64(time.Second) {
+		return errors.New("XRAY_RESTART_ON_FAILURE_INTERVAL requires a nonnegative integer interval in seconds")
 	}
 	if check {
 		slog.Info("node preflight passed", "xray", inventory.GetVersion(), "inbounds", len(inventory.Inbounds))
@@ -184,9 +184,15 @@ func run(ctx context.Context, check bool) error {
 		return err
 	}
 	defer srv.Close()
-	if autoRestart {
-		srv.WatchBackend(time.Duration(max(0, seconds)) * time.Second)
-	}
+	healthService := health.NewServer()
+	srv.WatchBackend(autoRestart, time.Duration(seconds)*time.Second, func(running bool) {
+		status := healthpb.HealthCheckResponse_NOT_SERVING
+		if running {
+			status = healthpb.HealthCheckResponse_SERVING
+		}
+		healthService.SetServingStatus("", status)
+	})
+	srv.WatchCertificates(time.Minute)
 	// The TLS monitor probes every ten seconds with a two-second timeout. Keep
 	// the port closed long enough for it to observe the previous node's exit.
 	if len(opts) > 0 {
@@ -197,13 +203,15 @@ func run(ctx context.Context, check bool) error {
 		}
 	}
 	rpc := srv.GRPCServer(opts...)
-	healthService := health.NewServer()
 	healthpb.RegisterHealthServer(rpc, healthService)
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
+	if len(opts) == 0 && !listener.Addr().(*net.TCPAddr).IP.IsLoopback() {
+		slog.Warn("Unauthenticated plaintext panel listener is bound outside loopback", "address", listener.Addr())
+	}
 	served := make(chan error, 1)
 	go func() { served <- rpc.Serve(listener) }()
 	slog.Info("node service running", "address", listener.Addr(), "xray", inventory.GetVersion())

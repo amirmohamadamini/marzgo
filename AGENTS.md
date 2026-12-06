@@ -9,7 +9,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 | `marznode/service/service.proto` | Canonical panel protocol. Regenerate the Go panel bindings with `go generate ./internal/panel` after an intentional generator change. |
 | `cmd/marzgo`, `internal/discovery` | Standalone node, config preflight, startup and normalized Xray inventory. |
 | `internal/panel` | Panel RPCs, transport compatibility, error mapping and response delivery. |
-| `internal/snapshot`, `internal/reconcile` | Validate desired users, track confirmed and uncertain operations, and apply updates in order. |
+| `internal/reconcile` | Validate desired users, track confirmed and uncertain operations, and apply updates in order. |
 | `internal/xray` | Xray management calls, account identity, managed process replacement, bounded stdout/stderr capture and generated wire types. The rewrite plan documents regeneration from the inherited descriptors. |
 | `integration` | Real Xray traffic, panel client transports, and disposable panel database fixtures. |
 
@@ -22,7 +22,7 @@ Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays u
 - In Go, a rejected incremental `SyncUsers` update must leave the stream usable for later additions and quota resets. The full snapshot still requires validation before any membership changes.
 - Marzgo manages Xray through a Unix socket in an owner-only directory. Keep this internal endpoint separate from the panel-facing gRPC listener.
 - A config save has a five-second panel deadline that includes the follow-up discovery and full user snapshot. Test the stored source, backend readiness and fresh proxy access after a valid and a rejected edit.
-- `StreamBackendLogs` must replay the requested history and keep delivering live Xray output across backend replacement. A slow or disconnected viewer must allow Xray and other viewers to keep running.
+- `StreamBackendLogs` must replay the requested history and keep delivering live Xray output across backend replacement. Replace invalid UTF-8 in log lines and continue streaming. A slow or disconnected viewer must allow Xray and other viewers to keep running.
 - A destructive traffic-counter read needs a single owner. Test what happens if two panel polls overlap or a caller disappears after the backend resets its counters.
 - State which layer a measurement covers. A decoded-target benchmark and a panel-to-proxy recovery test answer different questions.
 
@@ -45,4 +45,4 @@ go test -race -count=1 -v ./integration
 
 Run discovery parity vectors with `go test ./internal/discovery`. Panel tests skip when `PANEL_ROOT` is unset. Once it is set, the remaining panel fixtures are required. Read verbose output before reporting a live result. Build the image with `docker compose build`. Compose CI checks the Go process, authenticates to gRPC with mTLS, registers a user, sends a fresh VLESS request over WebSocket and TLS, and checks that the proxy listener negotiates `http/1.1`. Keep the expected XXH128 credential independent of the node implementation and use the mounted public certificate for proxy verification.
 
-The private publishing target is `amirmohamadamini/marzgo`. Check the tracked branch and remote before pushing. Keep deployment credentials and real user data out of fixtures. Document operator-facing changes in [README.md](README.md) or [OPERATIONS.md](OPERATIONS.md). Update [GO-REWRITE.md](GO-REWRITE.md) when compatibility evidence or benchmark scope changes.
+The private publishing target is `amirmohamadamini/marzgo`. Check the tracked branch and remote before pushing. Keep deployment credentials and real user data out of fixtures. When installation, cutover or rollback steps change, update the affected [installation](docs/installation.md) or [migration](docs/migration.md) guide alongside [OPERATIONS.md](OPERATIONS.md). Update [GO-REWRITE.md](GO-REWRITE.md) when compatibility evidence or benchmark scope changes.

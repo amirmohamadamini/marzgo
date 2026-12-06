@@ -67,7 +67,7 @@ func TestTLSPreflight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = snapshotTLS(cfg, nil)
+			err = snapshotTLS(cfg, nil, make(map[string]os.FileInfo))
 			if (err == nil) != tc.ok || err != nil && (strings.Contains(err.Error(), "secret sentinel") || strings.Contains(err.Error(), "PRIVATE KEY")) {
 				t.Fatal("incorrect TLS preflight result or sensitive diagnostic")
 			}
@@ -130,7 +130,13 @@ func TestManagedTLSRotation(t *testing.T) {
 		}
 	}
 	check(firstCert)
+	if m.CertificatesChanged() {
+		t.Fatal("unchanged startup pair reported as rotated")
+	}
 	write(certPath, nextCert)
+	if !m.CertificatesChanged() {
+		t.Fatal("certificate rotation missed")
+	}
 	oldProcess := m.process
 	if err := m.Restart(t.Context(), "", func([]string) error { t.Fatal("replayed with a mismatched pair"); return nil }); err == nil || oldProcess != m.process {
 		t.Fatal("mismatched rotation replaced the active generation")
@@ -157,6 +163,9 @@ func TestManagedTLSRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(nextCert)
+	if m.CertificatesChanged() {
+		t.Fatal("committed rotation still pending")
+	}
 	if m.Config() != source {
 		t.Fatal("rotation replaced source file paths with runtime key material")
 	}

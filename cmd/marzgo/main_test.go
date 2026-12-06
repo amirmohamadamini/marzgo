@@ -56,7 +56,7 @@ esac
 	if err := run(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	for name, invalid := range map[string]string{"HYSTERIA_ENABLED": "yes", "XRAY_ENABLED": "false", "SING_BOX_ENABLED": "true", "INSECURE": "invalid"} {
+	for name, invalid := range map[string]string{"HYSTERIA_ENABLED": "yes", "XRAY_ENABLED": "false", "SING_BOX_ENABLED": "true", "INSECURE": "invalid", "XRAY_RESTART_ON_FAILURE_INTERVAL": "-5"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, invalid)
 			if err := run(t.Context(), true); err == nil || !strings.Contains(err.Error(), name) {

@@ -41,7 +41,6 @@ func TestClassify(t *testing.T) {
 		msg  string
 		want error
 	}{
-		{codes.Unknown, "proxy/vless: User 7.demo already exists.", reconcile.ErrExists},
 		{codes.Unknown, "proxy/vless: User 7.demo not found.", reconcile.ErrNotFound},
 		{codes.Unknown, "proxy/vless: User 7.other User 7.demo not found.", nil},
 		{codes.Unknown, "handler not found: vpn", nil},

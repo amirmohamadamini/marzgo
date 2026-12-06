@@ -32,7 +32,7 @@ type Managed struct {
 	binary, path, address string
 	source, observed      string
 	generation            generation
-	version               string
+	version, realityFlow  string
 	process               *exec.Cmd
 	done                  <-chan struct{}
 	logs                  processLogs
@@ -42,7 +42,7 @@ type Managed struct {
 
 // StartManaged tests and launches the saved source with a private control API.
 func StartManaged(ctx context.Context, binary, configPath, address, algorithm, version string) (*Managed, error) {
-	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, version)
+	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, version, "xtls-rprx-vision")
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func StartManaged(ctx context.Context, binary, configPath, address, algorithm, v
 
 // PrepareManaged reads and tests the source without starting an Xray server.
 // The caller must close the result, including after a preflight-only check.
-func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm, version string) (*Managed, error) {
+func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm, version, realityFlow string) (*Managed, error) {
 	path, err := filepath.EvalSymlinks(configPath)
 	if err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm,
 	if err != nil {
 		return nil, err
 	}
-	m := &Managed{binary: binary, path: path, address: address, version: version, source: string(source), observed: string(source)}
+	m := &Managed{binary: binary, path: path, address: address, version: version, realityFlow: realityFlow, source: string(source), observed: string(source)}
 	m.generation, err = m.prepare(ctx, m.source)
 	if err != nil {
 		return nil, err
@@ -149,6 +149,7 @@ func (m *Managed) Config() string {
 }
 
 type generation struct {
+	certFiles map[string]os.FileInfo
 	runtime   []byte
 	inventory *panelwire.Backend
 	profiles  map[string]discovery.AccountProfile
@@ -160,7 +161,7 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 	if err != nil {
 		return generation{}, err
 	}
-	inventory, profiles, err := discovery.Xray(fields, m.version)
+	inventory, profiles, err := discovery.Xray(fields, m.version, m.realityFlow)
 	if err != nil {
 		return generation{}, err
 	}
@@ -170,7 +171,8 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 	if err := configureRuntime(fields, m.address); err != nil {
 		return generation{}, err
 	}
-	if err := snapshotTLS(fields, profiles); err != nil {
+	certFiles := make(map[string]os.FileInfo)
+	if err := snapshotTLS(fields, profiles, certFiles); err != nil {
 		return generation{}, err
 	}
 	cfg, err := json.Marshal(fields)
@@ -184,7 +186,7 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 	if err := cmd.Run(); err != nil {
 		return generation{}, fmt.Errorf("Xray config test: %w", err)
 	}
-	return generation{cfg, inventory, profiles}, nil
+	return generation{runtime: cfg, inventory: inventory, profiles: profiles, certFiles: certFiles}, nil
 }
 
 func (m *Managed) launch(ctx context.Context, cfg []byte) error {
@@ -195,7 +197,7 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 	}
 	cmd := exec.Command(m.binary, "run", "-config", "stdin:")
 	cmd.Stdin = bytes.NewReader(cfg)
-	done, err := m.logs.start(cmd)
+	done, err := m.logs.startManaged(cmd)
 	if err != nil {
 		return err
 	}
@@ -239,23 +241,41 @@ func (m *Managed) stop() {
 // Restart calls replay after each fresh launch. The callback may use Add and
 // Remove and must replace the reconciler's view of installed memberships.
 func (m *Managed) Restart(ctx context.Context, config string, replay func([]string) error) error {
+	return m.restart(ctx, config, replay, false)
+}
+
+// Recover first tries the saved source. A failed preflight leaves the last
+// tested runtime available, including its snapshotted TLS credentials.
+func (m *Managed) Recover(ctx context.Context, replay func([]string) error) error {
+	return m.restart(ctx, "", replay, true)
+}
+
+func (m *Managed) restart(ctx context.Context, config string, replay func([]string) error, recovery bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || replay == nil {
 		return errors.New("restart requires an open managed core and a replay callback")
 	}
 	saved, err := os.ReadFile(m.path)
-	if err != nil {
-		return err
+	if recovery && m.running() {
+		return nil
 	}
-	if config == "" {
-		config = string(saved)
-	} else if string(saved) != m.source && string(saved) != m.observed {
-		return errors.New("Xray source changed on disk; fetch it before saving an edit")
+	var next generation
+	if err == nil {
+		if config == "" {
+			config = string(saved)
+		} else if string(saved) != m.source && string(saved) != m.observed {
+			return errors.New("Xray source changed on disk; fetch it before saving an edit")
+		}
+		next, err = m.prepare(ctx, config)
 	}
-	next, err := m.prepare(ctx, config)
 	if err != nil {
-		return err
+		if !recovery || ctx.Err() != nil {
+			return err
+		}
+		slog.Warn("Xray recovery preflight failed, restoring previous generation", "error", err)
+		m.stop()
+		return m.restore(ctx, replay)
 	}
 	var staged string
 	var mode os.FileMode
@@ -273,7 +293,7 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 	}
 	if m.running() {
 		if err := m.drain(ctx); err != nil {
-			return fmt.Errorf("drain Xray before restart: %w", err)
+			slog.Warn("failed to collect usage before Xray restart", "error", err)
 		}
 	}
 	m.stop()
@@ -297,6 +317,9 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 	if err == nil && staged != "" {
 		if err = os.Chmod(staged, mode); err == nil {
 			err = os.Rename(staged, m.path)
+			if errors.Is(err, syscall.EBUSY) {
+				err = fmt.Errorf("cannot replace mounted Xray config file (EBUSY); mount its parent directory instead: %w", err)
+			}
 		}
 	}
 	if err == nil {
@@ -311,6 +334,13 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 		}
 	}
 	m.stop()
+	if restoreErr := m.restore(ctx, replay); restoreErr != nil {
+		return errors.Join(err, fmt.Errorf("restore previous Xray: %w", restoreErr))
+	}
+	return err
+}
+
+func (m *Managed) restore(ctx context.Context, replay func([]string) error) error {
 	m.profiles = m.generation.profiles
 	if err := ctx.Err(); err != nil {
 		return err
@@ -324,9 +354,8 @@ func (m *Managed) Restart(ctx context.Context, config string, replay func([]stri
 	}
 	if restoreErr != nil {
 		m.stop()
-		return errors.Join(err, fmt.Errorf("restore previous Xray: %w", restoreErr))
 	}
-	return err
+	return restoreErr
 }
 
 func stageSource(path, source string) (string, error) {

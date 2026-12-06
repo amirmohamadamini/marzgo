@@ -17,6 +17,12 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 
 The [Compose file](compose.yml) sets the Xray executable, asset and source paths under `environment`. Use a Compose override to change those container paths or add mounts. Keep the source in a writable mounted directory if operators will save edits from the panel.
 
+The image runs as UID and GID `10001`. This identity needs write access to the data directory for atomic config saves and for initial key generation, and read access to the mounted config, management PEM files and proxy TLS files. Mount directories containing private keys with restricted permissions and ensure certificate renewal preserves that access. See the [ownership steps for existing installations](docs/migration.md#upgrade-an-existing-marzgo-container).
+
+Compose gives Marzgo and Xray only `NET_BIND_SERVICE` so they can listen on ports below 1024. The Docker `json-file` driver rotates container logs at 50 MB and retains at most three files. For direct Xray file logging, ensure the destination directory permits UID `10001` to write and configure separate rotation for those files.
+
+The management gRPC server accepts incoming messages up to 256 MiB. A plaintext listener outside loopback logs a warning on startup because any client reaching it can issue management requests.
+
 ## Migrate an existing Python node
 
 Use a maintenance window. The cutover ends active proxy connections, and the panel needs to reconnect and send a full user snapshot. The procedure below keeps the original Python container and deployment files available for [rollback](#rollback). If you run Python directly, back up its effective configuration and credentials and use its process supervisor for the old node’s stop and start steps.
@@ -70,8 +76,10 @@ If the old Python container stored its keypair in its writable container layer, 
 old_node cp marznode:/app/server.cert "$backup_dir/server.cert"
 old_node cp marznode:/app/server.key "$backup_dir/server.key"
 chmod 0600 "$backup_dir/server.key"
-sudo install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
 ```
+
+Assign the staged copy to the container user with `sudo chown -hR 10001:10001 /var/lib/marzgo` and protect it with `sudo chmod 0700 /var/lib/marzgo`. Grant the same container user access to any separate credential mounts.
 
 Carry over the management bind address and port, the panel connection mode, the credential algorithm and any custom VLESS REALITY flow. For example, a Python node bundled with Marzneshin can use `SERVICE_ADDRESS=127.0.0.1` and `INSECURE=true` with the panel’s `grpcio` backend. Set those values explicitly if that is your current setup. Keep the same panel node entry and address throughout the cutover.
 
@@ -136,13 +144,13 @@ The node manages tagged VLESS, VMess, Trojan and classic Shadowsocks inbounds. P
 
 The panel receives subscription settings for TCP/raw, WebSocket, gRPC, HTTP upgrade, split HTTP/XHTTP and other transport aliases recognized by the Python reference. Transport availability also depends on the bundled Xray binary and the subscription client. For REALITY, discovery derives the public key from the private key and publishes the configured server names and first short ID. VLESS over TCP/raw REALITY uses `XRAY_VLESS_REALITY_FLOW`, which defaults to `xtls-rprx-vision`. For WS+TLS, ensure the server can negotiate HTTP/1.1 for the WebSocket upgrade when a client also offers h2.
 
-The panel config editor reads the original source, including any inline credentials. Discovery sends subscription metadata. Mount proxy certificate files inside the container and restart Xray after renewal. A successful panel config edit validates the candidate, starts Xray, replays existing users and publishes the new inventory. A failed replacement attempts to restore the previous Xray process and users. The panel gives a save five seconds, including rediscovery and its next snapshot. After a timeout, check the saved source, node status and a fresh proxy connection.
+The panel config editor reads the original source, including any inline credentials. Discovery sends subscription metadata. Mount the certificate directory so renewed files remain visible inside the container. Marzgo checks the TLS files used by managed inbounds every minute and reloads Xray after a valid change. A mismatched pair leaves the current certificates in use. Mount the parent directory of the editable Xray configuration. A single-file bind mount prevents the atomic rename used to save edits. A successful panel config edit validates the candidate, starts Xray, replays existing users and publishes the new inventory. A failed replacement attempts to restore the previous Xray process and users. The panel gives a save five seconds, including rediscovery and its next snapshot. After a timeout, check the saved source, node status and a fresh proxy connection.
 
 ## Recovery, traffic and logs
 
-Compose enables automatic Xray restart after two seconds. A running node replays users after an Xray child restart. After a full node restart, the panel must send a complete snapshot. In mutual TLS mode the management listener waits at least 13 seconds from startup so the `grpclib` monitor can observe the disconnect. The plaintext `grpcio` monitor can reconnect sooner.
+Compose enables automatic Xray restart after two seconds. If the disk configuration cannot be read or validated after a child crash, Marzgo restores its last working generation from memory. The gRPC health service reports when Xray is down. A running node replays users after an Xray child restart. For a direct Linux deployment, the managed child receives SIGTERM if the Marzgo process dies. After a full node restart, the panel must send a complete snapshot. In mutual TLS mode the management listener waits at least 13 seconds from startup so the `grpclib` monitor can observe the disconnect. The plaintext `grpcio` monitor can reconnect sooner.
 
-Traffic reads reset Xray’s counters. The Go node serializes reads and keeps a batch for retry when it detects a response send failure. A crash or loss after the local send can still lose usage because the panel protocol has no database acknowledgment. Backend replacement drains available counters before process exit.
+Traffic reads reset Xray’s counters. The Go node serializes reads and keeps a batch for retry when it detects a response send failure. A crash or loss after the local send can still lose usage because the panel protocol has no database acknowledgment. Backend replacement attempts a final counter read before process exit. If it fails, Marzgo logs the error and continues the restart. Uncollected usage can be lost.
 
 The panel log viewer can replay up to 100 recent Xray stdout/stderr records and follow new output across child replacement. A slow viewer can miss new records. A full node restart clears the history. Xray writes any access and error logs configured for file output to those files.
 

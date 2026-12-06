@@ -1,6 +1,6 @@
 # Marzgo
 
-Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](#run-the-node)** for a new node or **[migration](#migrate-an-existing-python-node)** to keep an existing node’s subscriptions and panel entry.
+Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry.
 
 ## Get the code
 
@@ -38,7 +38,7 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 - Back up the panel database and record the backend name, exact inbound tags and their host/service assignments.
 - On the node, identify the **old node container**, image ID and restart policy. Save its image, original deployment files, mounted data, Xray source and certificates in private storage. Some Python images keep their server keypair inside the container. [Inspection and backup commands](OPERATIONS.md#1-record-the-live-configuration-and-make-backups)
-- Copy the backed-up data to a separate directory such as `/var/lib/marzgo`. Put the original source at `xray_config.json`. For mutual TLS, copy the existing server certificate, private key and trusted panel certificate to `server.cert`, `server.key` and `client.pem` or configure their actual paths. Retain all additional Xray mounts. [Staging commands](OPERATIONS.md#2-stage-go-alongside-the-old-project)
+- Copy the backed-up data to a separate directory such as `/var/lib/marzgo`. Put the original source at `xray_config.json`. For mutual TLS, copy the existing server certificate, private key and trusted panel certificate to `server.cert`, `server.key` and `client.pem` or configure their actual paths. The container runs as UID and GID `10001`. Grant it write access to the staged directory and read access to its credentials. Retain all additional Xray mounts. [Staging commands](OPERATIONS.md#2-stage-go-alongside-the-old-project)
 - Set `MARZGO_DATA_DIR=/var/lib/marzgo` in the new checkout’s `.env`. Match the live `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom REALITY flow. For example, a node on port `5566` must keep that port. A localhost plaintext node must retain its loopback bind and `grpcio` mode.
 
 Choose a Compose project name different from the original node’s project. The examples use `marzgo-go`. Build the image and validate the inputs with the original node still running:

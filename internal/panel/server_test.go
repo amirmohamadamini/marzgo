@@ -17,7 +17,6 @@ import (
 
 	"marzgo/internal/panel/wire"
 	"marzgo/internal/reconcile"
-	"marzgo/internal/snapshot"
 )
 
 type testBackend struct {
@@ -34,7 +33,7 @@ func (b *testBackend) Inventory() *wire.Backend {
 	return proto.CloneOf(b.item)
 }
 
-func (b *testBackend) Add(_ context.Context, u snapshot.Target, _ string) error {
+func (b *testBackend) Add(_ context.Context, u reconcile.Target, _ string) error {
 	b.adds = append(b.adds, u.ID)
 	err := b.fail[u.ID]
 	if errors.Is(err, reconcile.ErrUncertain) {
@@ -43,7 +42,7 @@ func (b *testBackend) Add(_ context.Context, u snapshot.Target, _ string) error 
 	return err
 }
 
-func (*testBackend) Remove(context.Context, snapshot.Target, string) error { return nil }
+func (*testBackend) Remove(context.Context, reconcile.Target, string) error { return nil }
 
 func (*testBackend) Usage(context.Context) (map[uint32]uint64, error) { return nil, nil }
 
@@ -53,7 +52,7 @@ type shutdownBackend struct {
 	releaseRetry chan struct{}
 }
 
-func (b *shutdownBackend) Add(ctx context.Context, u snapshot.Target, tag string) error {
+func (b *shutdownBackend) Add(ctx context.Context, u reconcile.Target, tag string) error {
 	if err := b.testBackend.Add(ctx, u, tag); err != nil {
 		return err
 	}

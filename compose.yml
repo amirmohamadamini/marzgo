@@ -3,6 +3,13 @@ services:
     build: .
     restart: always
     network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     env_file: ./compose.backends.env
     environment:
       XRAY_EXECUTABLE_PATH: /usr/local/bin/xray

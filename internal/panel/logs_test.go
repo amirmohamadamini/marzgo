@@ -45,14 +45,17 @@ func TestStreamBackendLogs(t *testing.T) {
 			if err := send("سلام\r\n"); err != nil {
 				return err
 			}
-			return send("private invalid line:\xff")
+			if err := send("invalid line:\xff"); err != nil {
+				return err
+			}
+			return send("next line")
 		}
 		stream.lines = nil
 		err = s.StreamBackendLogs(&wire.BackendLogsRequest{BackendName: "xray", IncludeBuffer: include}, stream)
-		if st := status.Convert(err); st.Code() != codes.Unknown || st.Message() != "Internal Server Error" {
+		if err != nil {
 			t.Fatalf("invalid UTF-8: %v", err)
 		}
-		if !slices.Equal(stream.lines, []string{"سلام\r\n"}) {
+		if !slices.Equal(stream.lines, []string{"سلام\r\n", "invalid line:\uFFFD", "next line"}) {
 			t.Fatalf("sent lines: %q", stream.lines)
 		}
 	}

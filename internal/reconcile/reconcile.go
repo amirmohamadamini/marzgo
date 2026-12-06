@@ -10,31 +10,27 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"marzgo/internal/snapshot"
 )
 
-// Backends classify a lost reply as ErrUncertain and map duplicate/missing
-// replies to these sentinels only when the reply identifies the requested user.
+// Backends classify lost replies as ErrUncertain and confirmed missing accounts as ErrNotFound.
 var (
 	ErrUncertain = errors.New("backend mutation outcome is uncertain")
-	ErrExists    = errors.New("backend account already exists")
 	ErrNotFound  = errors.New("backend account does not exist")
 )
 
 type Backend interface {
-	Add(context.Context, snapshot.Target, string) error
-	Remove(context.Context, snapshot.Target, string) error
+	Add(context.Context, Target, string) error
+	Remove(context.Context, Target, string) error
 }
 
 type membership struct {
 	tag       string
-	user      snapshot.Target
+	user      Target
 	uncertain bool
 }
 
 type userState struct {
-	want    snapshot.Target
+	want    Target
 	members []membership
 	dirty   bool
 }
@@ -77,22 +73,28 @@ func (r *Reconciler) unlock() { <-r.gate }
 
 // ApplySnapshot replaces controller intent after validating the entire input.
 // Each user is attempted once, including omitted users with uncertain accounts.
-func (r *Reconciler) ApplySnapshot(ctx context.Context, users []snapshot.Target) error {
+func (r *Reconciler) ApplySnapshot(ctx context.Context, users []Target) error {
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
-	targets, err := snapshot.PlanCold(users, r.known)
+	targets, err := Plan(users, r.known)
 	if err != nil {
 		return err
 	}
 
 	seen := make(map[uint32]bool, len(targets))
 	ids := make([]uint32, 0, len(targets))
+	var fresh []uint32
 	for _, target := range targets {
 		r.setTarget(target)
 		seen[target.ID] = true
-		ids = append(ids, target.ID)
+		state := r.users[target.ID]
+		if state.dirty && len(state.members) == 0 && len(target.Tags) > 0 {
+			fresh = append(fresh, target.ID)
+		} else {
+			ids = append(ids, target.ID)
+		}
 	}
 	var omitted []uint32
 	for id, state := range r.users {
@@ -103,17 +105,19 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []snapshot.Target)
 		}
 	}
 	slices.Sort(omitted)
-	return r.apply(ctx, append(ids, omitted...))
+	existingErr := r.apply(ctx, append(ids, omitted...))
+	freshErr := r.replay(ctx, fresh, false)
+	return errors.Join(existingErr, freshErr)
 }
 
 // Update changes a single user's desired credentials and inbound tags.
 // An empty tag list revokes every membership for that ID.
-func (r *Reconciler) Update(ctx context.Context, user snapshot.Target) error {
+func (r *Reconciler) Update(ctx context.Context, user Target) error {
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
-	targets, err := snapshot.PlanCold([]snapshot.Target{user}, r.known)
+	targets, err := Plan([]Target{user}, r.known)
 	if err != nil {
 		return err
 	}
@@ -121,7 +125,7 @@ func (r *Reconciler) Update(ctx context.Context, user snapshot.Target) error {
 	return r.apply(ctx, []uint32{user.ID})
 }
 
-func (r *Reconciler) setTarget(user snapshot.Target) {
+func (r *Reconciler) setTarget(user Target) {
 	state := r.users[user.ID]
 	if state == nil {
 		state = &userState{dirty: true}
@@ -141,12 +145,11 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 		return err
 	}
 	defer r.unlock()
-	// A rejected target (for example a malformed plain UUID) cannot be
-	// restored on either process. Preserve the serving generation until
-	// a corrected snapshot or retry resolves outstanding changes.
+	// A lost reply or a deferred change must settle before replacing a live backend.
 	if running() {
 		for id, state := range r.users {
-			if state.dirty {
+			_, pending := r.deferred[id]
+			if pending || slices.ContainsFunc(state.members, func(m membership) bool { return m.uncertain }) {
 				return fmt.Errorf("user %d has unresolved membership changes", id)
 			}
 		}
@@ -163,6 +166,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 		r.users = make(map[uint32]*userState, len(previous))
 		clear(r.deferred)
 		var confirmed, unresolved []uint32
+		partial := make(map[uint32]Target)
 		for id, state := range previous {
 			want := state.want
 			want.Tags = slices.DeleteFunc(slices.Clone(want.Tags), func(tag string) bool {
@@ -172,22 +176,38 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 			if len(want.Tags) == 0 {
 				continue
 			}
-			r.users[id] = &userState{want: want, dirty: true}
+			next := &userState{want: want, dirty: true}
+			r.users[id] = next
 			if state.dirty {
 				unresolved = append(unresolved, id)
-			} else {
-				confirmed = append(confirmed, id)
+				// A different tag may reject this user. Restore the still-desired,
+				// previously confirmed subset before attempting rejected additions.
+				var installed []string
+				for _, member := range state.members {
+					if !member.uncertain && member.user.Username == want.Username && member.user.Key == want.Key && slices.Contains(want.Tags, member.tag) {
+						installed = append(installed, member.tag)
+					}
+				}
+				if len(installed) == 0 {
+					continue
+				}
+				partial[id] = want
+				next.want.Tags = installed
 			}
+			confirmed = append(confirmed, id)
 		}
 		slices.Sort(confirmed)
-		if err := r.replay(lifetime, confirmed); err != nil {
+		if err := r.replay(lifetime, confirmed, true); err != nil {
 			return err
 		}
-		// When recovering a dead core, an already-rejected credential must
+		for _, want := range partial {
+			r.setTarget(want)
+		}
+		// During replacement, an already-rejected credential must
 		// not keep other users offline. Preserve its intent for correction.
 		slices.Sort(unresolved)
 		if err := r.apply(lifetime, unresolved); err != nil {
-			slog.Warn("Unresolved user after Xray recovery", "error", err)
+			slog.Warn("Unresolved user after Xray replacement", "error", err)
 		}
 		return lifetime.Err()
 	})
@@ -210,33 +230,54 @@ func (r *Reconciler) forgetInstalled() {
 }
 
 // The caller owns the reconciler gate throughout replay. Workers change
-// separate users and preserve each user's tag order. A failure cancels the
-// outstanding calls and joins all workers before the process can roll back.
-func (r *Reconciler) replay(ctx context.Context, ids []uint32) error {
+// separate users and preserve each user's tag order. Confirmed users must all
+// succeed during restart, while snapshot failures leave other users eligible.
+func (r *Reconciler) replay(ctx context.Context, ids []uint32, failFast bool) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var workers sync.WaitGroup
+	results := make([]error, len(ids))
 	// Small snapshots stay sequential. Limit concurrent management calls
 	// on a large cold load so the panel's five-second save includes replay.
 	const batchSize = 64
 	count := min(8, (len(ids)+batchSize-1)/batchSize)
 	for i := range count {
 		workers.Go(func() {
-			for _, id := range ids[i*len(ids)/count : (i+1)*len(ids)/count] {
+			for j := i * len(ids) / count; j < (i+1)*len(ids)/count; j++ {
+				id := ids[j]
 				if ctx.Err() != nil {
 					return
 				}
 				state := r.users[id]
 				if err := r.applyUser(ctx, state); err != nil {
-					cancel(fmt.Errorf("user %d: %w", id, err))
-					return
+					results[j] = fmt.Errorf("user %d: %w", id, err)
+					if failFast {
+						cancel(results[j])
+						return
+					}
+					slog.Warn("Snapshot membership failed", "error", results[j])
+					continue
 				}
 				state.dirty = false
 			}
 		})
 	}
 	workers.Wait()
-	return context.Cause(ctx)
+	if failFast {
+		return context.Cause(ctx)
+	}
+	var firstErr error
+	for i, id := range ids {
+		delete(r.deferred, id)
+		err := results[i]
+		if IsUncertain(err) || (err == nil && r.users[id].dirty) {
+			r.deferUser(id)
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return errors.Join(firstErr, ctx.Err())
 }
 
 // Retry makes one pass over unfinished users using their latest intent.
