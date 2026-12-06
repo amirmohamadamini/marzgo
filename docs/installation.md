@@ -15,9 +15,9 @@ docker info >/dev/null
 docker compose version
 ```
 
-## 2️⃣ Clone Marzgo
+## 2️⃣ Get the deployment files
 
-Use a GitHub account or deploy key with read access to the private repository. Run the remaining shell commands from `/root/marzgo`.
+The node runs the published image `amiramini/marzgo` from Docker Hub, so the host does not compile anything. The checkout supplies the Compose file, the `marzgoctl` helper and an example Xray config. If the repository is private, use a GitHub account or deploy key with read access. Run the remaining shell commands from `/root/marzgo`.
 
 ```sh
 git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git /root/marzgo
@@ -61,7 +61,7 @@ docker compose -p marzgo-go ps
 docker compose -p marzgo-go logs --tail=50 marznode
 ```
 
-The check builds the image and validates your configuration. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start. Docker retains up to three log files of about 50 MB each for the service.
+The check pulls `amiramini/marzgo:latest` from Docker Hub for your CPU (amd64 or arm64) and validates your configuration. To pin a release, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `.env`. Available tags are listed on Docker Hub, and the same image is mirrored at `ghcr.io/amirmohamadamini/marzgo`. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start. Docker retains up to three log files of about 50 MB each for the service.
 
 ## 7️⃣ Connect the existing panel
 
@@ -70,3 +70,14 @@ In **Nodes → Add Node**, enter a name and a node hostname or IP address reacha
 ## 8️⃣ Test a subscription
 
 In **Hosts**, set the discovered inbound’s address to the public hostname or IP that clients can reach. Assign the inbound to a service and assign that service to a test user. Import or refresh the user’s subscription in a compatible client. Select the new node and load a page through a fresh proxy connection. If the node is healthy but the connection fails, check the advertised hostname and proxy port against the Xray configuration and firewall.
+
+## 9️⃣ Update the node
+
+Updating restarts Xray, which closes active proxy connections. From `/root/marzgo`, fetch the current deployment files, pull the newest image and validate it while the old container keeps serving, then replace the container.
+
+```sh
+git pull --ff-only
+./scripts/marzgoctl check -p marzgo-go && ./scripts/marzgoctl start -p marzgo-go
+```
+
+If `MARZGO_IMAGE` pins a tag, change it in `.env` first. To go back, set `MARZGO_IMAGE` to the previous tag and run the same two commands.

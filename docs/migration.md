@@ -4,14 +4,17 @@ This example replaces a Python service named `marznode`, running `dawsh/marznode
 
 ## Upgrade an existing Marzgo container
 
-The current image runs as UID and GID `10001`. If your existing image ran as root, back up the mounted data, pause edits and stop the old service before changing ownership. Run these commands from the existing checkout with its usual Compose options. Substitute your effective `MARZGO_DATA_DIR` when it differs from the default. With UID remapping, use the host IDs mapped to container UID and GID `10001`.
+Marzgo now ships as the published image `amiramini/marzgo` on Docker Hub instead of being built on the node. Pull the current checkout first so its Compose file names that image; `marzgoctl check` then pulls it. The image runs as UID and GID `10001`. If your existing image ran as root, back up the mounted data, pause edits and stop the old service before changing ownership. Run these commands from the existing checkout with its usual Compose options. Substitute your effective `MARZGO_DATA_DIR` when it differs from the default. With UID remapping, use the host IDs mapped to container UID and GID `10001`.
 
 ```sh
+git pull --ff-only
 docker compose stop marznode
 sudo chown -hR 10001:10001 /var/lib/marznode
 sudo chmod 0700 /var/lib/marznode
 ./scripts/marzgoctl check && ./scripts/marzgoctl start
 ```
+
+If the data directory already belongs to `10001`, skip the `stop`, `chown` and `chmod` lines so the old container keeps serving until `start` replaces it.
 
 For any additional mounts, grant the container user access to the config, certificate and key files and their mounted parent directories. The config directory and any directory where Marzgo generates management keys must be writable. Keep keys private and ensure any renewal job preserves the container's read access.
 
@@ -46,7 +49,7 @@ sudo cp -a /var/lib/marznode "$backup_dir/data"
 
 ## 3️⃣ Stage a separate Go checkout and data directory
 
-Use the Linux node host and an account with Docker Compose and access to the private repository. Use a new checkout directory and keep the original Python deployment available.
+Use the Linux node host and an account with Docker Compose. The checkout supplies the Compose file and helper; the Go node itself runs from the published Docker Hub image `amiramini/marzgo`, so nothing is compiled on the host. If the repository is private, use an account or deploy key with read access. Use a new checkout directory and keep the original Python deployment available.
 
 ```sh
 git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-go
@@ -86,7 +89,7 @@ AUTH_GENERATION_ALGORITHM=xxh128
 
 Set `SERVICE_ADDRESS` to the live address if it differs. Use `INSECURE=true` only for the existing plaintext `grpcio` setup. Match the old node’s effective credential algorithm and preserve any custom `XRAY_VLESS_REALITY_FLOW`. Carry over custom management certificate paths if you use them instead of the default names. See the [Compose settings](../OPERATIONS.md#compose-settings).
 
-## 6️⃣ Build and preflight while Python is serving
+## 6️⃣ Pull and preflight while Python is serving
 
 Give the container user access to the staged copy. These Linux host commands assume a Docker Engine with no UID remapping.
 
@@ -97,13 +100,13 @@ sudo chmod 0700 /var/lib/marzgo
 
 For extra mounts, grant UID `10001` search access to mounted parent directories and read access to configs, certificates and keys. Keep private keys owner-only where possible. If a separate service renews proxy TLS files, arrange for renewed files to be readable by the same container user.
 
-Use a different Compose project name from the Python deployment. This example uses `marzgo-go`.
+Use a different Compose project name from the Python deployment. This example uses `marzgo-go`. The check pulls `amiramini/marzgo:latest` for the host's CPU (amd64 or arm64). To pin a release, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `.env`.
 
 ```sh
 ./scripts/marzgoctl check -p marzgo-go
 ```
 
-Wait for `node preflight passed`. The current Go image bundles Xray **26.11.9**. The old example installed **1.8.21** manually. Preflight checks your staged source with the bundled version. Compare the staged config’s exact managed inbound tags with the inventory you recorded. The preflight’s inbound count cannot identify renames. Compose uses host networking. If you rehearse with a running Go node, use separate data, an isolated panel entry and unused management and proxy ports.
+Wait for `node preflight passed`. The published Go image bundles Xray **26.11.9**. The old example installed **1.8.21** manually. Preflight checks your staged source with the bundled version. Compare the staged config’s exact managed inbound tags with the inventory you recorded. The preflight’s inbound count cannot identify renames. Compose uses host networking. If you rehearse with a running Go node, use separate data, an isolated panel entry and unused management and proxy ports.
 
 ## 7️⃣ Switch the node and test existing subscriptions
 

@@ -1,5 +1,7 @@
 services:
   marznode:
+    # Published image by default; `docker compose build` tags a local build with the same name.
+    image: ${MARZGO_IMAGE:-docker.io/amiramini/marzgo:latest}
     build: .
     restart: always
     network_mode: host
