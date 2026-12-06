@@ -11,7 +11,7 @@ Run from your Marzgo checkout:
 
 Run init as root to stage files for the container's UID and GID 10001.
 Set MARZGO_DATA_DIR in your Compose environment if you choose a custom path.
-check pulls the image (MARZGO_IMAGE, default amirmohamadamini/marzgo:latest)
+check pulls the image (MARZGO_IMAGE, default amiramini/marzgo:latest)
 and runs preflight while the existing node can serve.
 start checks the local image and starts only the marznode service.
 Use the same Compose project, env file and override files for both commands.

@@ -8,7 +8,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 
 | Setting | Compose default | When to change it |
 | --- | --- | --- |
-| `MARZGO_IMAGE` | `docker.io/amirmohamadamini/marzgo:latest` | Pin a release, for example `amirmohamadamini/marzgo:sha-1a2b3c4` or a `1.2.3` version tag, or use the GitHub mirror `ghcr.io/amirmohamadamini/marzgo`. |
+| `MARZGO_IMAGE` | `docker.io/amiramini/marzgo:latest` | Pin a release, for example `amiramini/marzgo:sha-1a2b3c4` or a `1.2.3` version tag, or use the GitHub mirror `ghcr.io/amirmohamadamini/marzgo`. |
 | `MARZGO_DATA_DIR` | `/var/lib/marznode` | Use a different host data directory. |
 | `SERVICE_ADDRESS`, `SERVICE_PORT` | `0.0.0.0`, `53042` | Choose the management bind address and port. Set the panel entry to the reachable address and port. |
 | `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |

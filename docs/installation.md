@@ -17,7 +17,7 @@ docker compose version
 
 ## 2️⃣ Get the deployment files
 
-The node runs the published image `amirmohamadamini/marzgo` from Docker Hub, so the host does not compile anything. The checkout supplies the Compose file, the `marzgoctl` helper and an example Xray config. If the repository is private, use a GitHub account or deploy key with read access. Run the remaining shell commands from `/root/marzgo`.
+The node runs the published image `amiramini/marzgo` from Docker Hub, so the host does not compile anything. The checkout supplies the Compose file, the `marzgoctl` helper and an example Xray config. If the repository is private, use a GitHub account or deploy key with read access. Run the remaining shell commands from `/root/marzgo`.
 
 ```sh
 git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git /root/marzgo
@@ -61,7 +61,7 @@ docker compose -p marzgo-go ps
 docker compose -p marzgo-go logs --tail=50 marznode
 ```
 
-The check pulls `amirmohamadamini/marzgo:latest` from Docker Hub for your CPU (amd64 or arm64) and validates your configuration. To pin a release, add `MARZGO_IMAGE=amirmohamadamini/marzgo:<tag>` to `.env`. Available tags are listed on Docker Hub, and the same image is mirrored at `ghcr.io/amirmohamadamini/marzgo`. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start. Docker retains up to three log files of about 50 MB each for the service.
+The check pulls `amiramini/marzgo:latest` from Docker Hub for your CPU (amd64 or arm64) and validates your configuration. To pin a release, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `.env`. Available tags are listed on Docker Hub, and the same image is mirrored at `ghcr.io/amirmohamadamini/marzgo`. On first start, Marzgo creates its server certificate and key in `/var/lib/marznode`. Allow at least 13 seconds for the management listener to start. Docker retains up to three log files of about 50 MB each for the service.
 
 ## 7️⃣ Connect the existing panel
 

@@ -41,7 +41,7 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 - Copy the backed-up data to a separate directory such as `/var/lib/marzgo`. Put the original source at `xray_config.json`. For mutual TLS, copy the existing server certificate, private key and trusted panel certificate to `server.cert`, `server.key` and `client.pem` or configure their actual paths. The container runs as UID and GID `10001`. Grant it write access to the staged directory and read access to its credentials. Retain all additional Xray mounts. [Staging commands](OPERATIONS.md#2-stage-go-alongside-the-old-project)
 - Set `MARZGO_DATA_DIR=/var/lib/marzgo` in the new checkout’s `.env`. Match the live `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom REALITY flow. For example, a node on port `5566` must keep that port. A localhost plaintext node must retain its loopback bind and `grpcio` mode.
 
-Choose a Compose project name different from the original node’s project. The examples use `marzgo-go`. Pull the published image (`amirmohamadamini/marzgo` on Docker Hub) and validate the inputs with the original node still running:
+Choose a Compose project name different from the original node’s project. The examples use `marzgo-go`. Pull the published image (`amiramini/marzgo` on Docker Hub) and validate the inputs with the original node still running:
 
 ```sh
 ./scripts/marzgoctl check -p marzgo-go
