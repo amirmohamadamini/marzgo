@@ -16,7 +16,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 | `SSL_CERT_FILE`, `SSL_KEY_FILE`, `SSL_CLIENT_CERT_FILE` | `server.cert`, `server.key`, `client.pem` under `/var/lib/marznode` | Use a different path inside the container or preserve an existing certificate mount. |
 | `XRAY_API_ADDRESS` | Obsolete | Marzgo generates an owner-only directory for the internal Xray Unix socket. Existing loopback addresses in the source are replaced in memory. Remove this environment setting when upgrading. |
 
-CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub and GHCR after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKERHUB_TOKEN` repository secret holding a Docker Hub access token with write access.
+CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub and GHCR after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKER_HUB` repository secret holding a Docker Hub access token with write access.
 
 The [Compose file](compose.yml) sets the Xray executable, asset and source paths under `environment`. Use a Compose override to change those container paths or add mounts. Keep the source in a writable mounted directory if operators will save edits from the panel.
 
