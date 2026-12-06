@@ -1,5 +1,14 @@
 name: Checks
-on: [push, pull_request]
+# A PR branch push would otherwise run twice (push + pull_request).
+on:
+  push:
+    branches: [marzgo]
+    tags: ['v*']
+  pull_request:
+# A new PR commit cancels the outdated run; marzgo and tag runs queue in order so publishes never race.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -15,6 +24,19 @@ jobs:
       - run: go generate ./internal/xray/wire && git diff --exit-code -- internal/xray/wire
   panel-test:
     runs-on: ubuntu-latest
+    # The live tests run serially within a package; split the slowest ones across runners.
+    # The "rest" shard skips the named tests, so new tests land there automatically.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: node
+            run: '^TestStandaloneNode$'
+          - shard: transports
+            run: '^TestStandaloneTransports$'
+          - shard: rest
+            skip: '^(TestStandaloneNode|TestStandaloneTransports)$'
+    name: panel-test (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -34,7 +56,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .fixtures/panel/requirements.txt
       - name: Run real panel and Xray integration tests
+        env:
+          TEST_RUN: ${{ matrix.run }}
+          TEST_SKIP: ${{ matrix.skip }}
         run: |
           python -m venv "$RUNNER_TEMP/panel-venv"
           export PANEL_PYTHON="$RUNNER_TEMP/panel-venv/bin/python"
@@ -49,7 +76,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
           export XRAY_BIN="$RUNNER_TEMP/xray/xray"
           chmod +x "$XRAY_BIN"
-          go test -race -count=1 -v ./integration
+          go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./integration
   compose-test:
     runs-on: ubuntu-latest
     steps:
@@ -106,8 +133,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    concurrency:
-      group: publish-${{ github.ref }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -139,3 +164,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
