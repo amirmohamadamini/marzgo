@@ -1,18 +1,16 @@
 # Marzgo
 
-Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry.
+Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry. To deploy with only Docker and the Docker Hub image, without cloning this repository, use **[Deploy from Docker Hub](docs/docker-hub.md)**.
 
 ## Get the code
 
-On the Linux node host, use an account with Docker Engine and the Compose plugin. You also need private repository access and a Marzneshin administrator who can manage nodes and certificates. Run the remaining commands from the checkout.
+On the Linux node host, use an account with Docker Engine and the Compose plugin. You also need a Marzneshin administrator who can manage nodes and certificates. Run the remaining commands from the checkout.
 
 ```sh
 docker compose version
 git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git
 cd marzgo
 ```
-
-Use GitHub credentials with the HTTPS URL above. For an SSH deploy key, clone `git@github.com:amirmohamadamini/marzgo.git` with the same branch option. An operator with an authenticated checkout can also transfer the tracked source to the node.
 
 ## Run the node
 
