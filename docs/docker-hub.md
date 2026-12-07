@@ -216,7 +216,7 @@ docker compose pull
 docker compose run --rm --no-deps marznode -check
 ```
 
-Continue only after `node preflight passed`. The image bundles Xray **26.11.9**. Compare the inbound tags in `/var/lib/marzgo/xray_config.json` with the ones you recorded; the inbound count in the preflight output cannot catch a renamed tag.
+Continue only after `node preflight passed`. The image bundles Xray **26.6.27**. Compare the inbound tags in `/var/lib/marzgo/xray_config.json` with the ones you recorded; the inbound count in the preflight output cannot catch a renamed tag.
 
 ### 5. Switch
 

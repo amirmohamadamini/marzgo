@@ -8,7 +8,7 @@ COPY cmd/ cmd/
 COPY internal/ internal/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /out/marzgo ./cmd/marzgo
 
-FROM ghcr.io/xtls/xray-core:26.11.9 AS xray
+FROM ghcr.io/xtls/xray-core:26.6.27 AS xray
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates \
