@@ -106,7 +106,7 @@ Use a different Compose project name from the Python deployment. This example us
 ./scripts/marzgoctl check -p marzgo-go
 ```
 
-Wait for `node preflight passed`. The published Go image bundles Xray **26.11.9**. The old example installed **1.8.21** manually. Preflight checks your staged source with the bundled version. Compare the staged config’s exact managed inbound tags with the inventory you recorded. The preflight’s inbound count cannot identify renames. Compose uses host networking. If you rehearse with a running Go node, use separate data, an isolated panel entry and unused management and proxy ports.
+Wait for `node preflight passed`. The published Go image bundles Xray **26.6.27**. The old example installed **1.8.21** manually. Preflight checks your staged source with the bundled version. Compare the staged config’s exact managed inbound tags with the inventory you recorded. The preflight’s inbound count cannot identify renames. Compose uses host networking. If you rehearse with a running Go node, use separate data, an isolated panel entry and unused management and proxy ports.
 
 ## 7️⃣ Switch the node and test existing subscriptions
 

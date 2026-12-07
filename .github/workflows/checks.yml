@@ -69,9 +69,9 @@ jobs:
           export PANEL_FIXTURES_DIR="$GITHUB_WORKSPACE/.fixtures/legacy/integration"
           "$PANEL_PYTHON" -m pip install -r "$PANEL_ROOT/requirements.txt"
           curl --fail --location --silent --show-error \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
+            https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-64.zip \
             -o "$RUNNER_TEMP/xray.zip"
-          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
+          printf '%s  %s\n' b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf \
             "$RUNNER_TEMP/xray.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
           export XRAY_BIN="$RUNNER_TEMP/xray/xray"
@@ -120,7 +120,16 @@ jobs:
           test "$("${compose[@]}" exec -T marznode cat /proc/1/comm)" = marzgo
           "${compose[@]}" exec -T marznode grep -Eq '^Uid:[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001$' /proc/1/status
           "${compose[@]}" exec -T marznode grep -Eq '^CapEff:[[:space:]]+0000000000000400$' /proc/1/status
-          go test -count=1 -v ./integration -run '^TestComposeImage$'
+          # Xray 26.6.27 drops some client-side VLESS WS+TLS requests, so the
+          # proxy client is a separate 26.11.9 binary. The image stays the server.
+          curl --fail --location --silent --show-error \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
+            -o "$RUNNER_TEMP/xray-client.zip"
+          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
+            "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
+          XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray" \
+            go test -count=1 -v ./integration -run '^TestComposeImage$'
           handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
             -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
             -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)

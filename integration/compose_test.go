@@ -89,6 +89,13 @@ func checkComposeProxy(t *testing.T, project, data, credential string) {
 	go origin.Serve(listener)
 	defer origin.Close()
 
+	// XRAY_CLIENT_BIN runs the test client on the host instead of the image's
+	// Xray, so a client-side Xray defect cannot fail the image's server check.
+	client := os.Getenv("XRAY_CLIENT_BIN")
+	certificate := "/var/lib/marznode/proxy.pem"
+	if client != "" {
+		certificate = filepath.Join(data, "proxy.pem")
+	}
 	ports, release := reservePorts(t, 1)
 	proxyAddress := fmt.Sprintf("127.0.0.1:%d", ports[0])
 	config := fmt.Sprintf(`{
@@ -103,16 +110,19 @@ func checkComposeProxy(t *testing.T, project, data, credential string) {
 				"network": "ws", "wsSettings": {"path": "/vpn"}, "security": "tls",
 				"tlsSettings": {
 					"serverName": "localhost", "alpn": ["http/1.1"], "disableSystemRoot": true,
-					"certificates": [{"usage": "verify", "certificateFile": "/var/lib/marznode/proxy.pem"}]
+					"certificates": [{"usage": "verify", "certificateFile": %q}]
 				}
 			}
 		}]
-	}`, ports[0], credential)
+	}`, ports[0], credential, certificate)
 	release()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "exec", "-T", "marznode",
 		"/usr/local/bin/xray", "run", "-c", "stdin:")
 	cmd.Dir = ".."
+	if client != "" {
+		cmd = exec.CommandContext(ctx, client, "run", "-c", "stdin:")
+	}
 	cmd.Stdin = strings.NewReader(config)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
