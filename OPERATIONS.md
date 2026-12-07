@@ -1,6 +1,6 @@
 # Marzgo operator reference
 
-For the shorter walkthrough and deployment helper, see the [setup and migration guide](README.md). The commands here show how to run each step with Docker Compose directly.
+The default deployment uses Docker and the published image, as described in the [README](README.md) and [Deploy with Docker](docs/docker-hub.md). This reference covers settings, the checkout-based Compose commands behind each migration step, and rollback details.
 
 ## Compose settings
 
