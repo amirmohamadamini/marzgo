@@ -1,0 +1,398 @@
+# Marzgo install guide
+
+Short, copy-paste steps for a Marzgo node. Each step is one sentence and one command block. Run everything as root (`sudo -i`). These examples use the panel port **5566**.
+
+Pick one:
+
+| | New node | Replace an old Python Marznode |
+| --- | --- | --- |
+| **With Docker** (recommended) | [A. Docker: new node](#a-docker-new-node) | [B. Docker: migrate](#b-docker-migrate-from-python-marznode) |
+| **Without Docker** | [C. No Docker: new node](#c-no-docker-new-node) | [D. No Docker: migrate](#d-no-docker-migrate-from-python-marznode) |
+
+After that: [Connect the panel](#connect-the-panel) · [Update](#update) · [Troubleshooting](#troubleshooting)
+
+> ⚠️ **Migrating?** Never rename an inbound `tag`. The panel deletes a tag that disappears, together with its host and service settings. Back up the panel database first.
+
+---
+
+## A. Docker: new node
+
+1️⃣ Install Docker. Skip this if `docker compose version` already works.
+
+```sh
+apt-get update -y && apt-get install -y ca-certificates curl nano && curl -fsSL https://get.docker.com | sh && systemctl enable --now docker
+```
+
+2️⃣ Create the Compose file in `/opt/marzgo`. Copy the whole block at once.
+
+```sh
+mkdir -p /opt/marzgo && cd /opt/marzgo && cat > compose.yml <<'EOF'
+name: marzgo-go
+services:
+  marznode:
+    image: ${MARZGO_IMAGE:-docker.io/amiramini/marzgo:latest}
+    restart: always
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    environment:
+      XRAY_EXECUTABLE_PATH: /usr/local/bin/xray
+      XRAY_ASSETS_PATH: /usr/local/lib/xray
+      XRAY_CONFIG_PATH: /var/lib/marznode/xray_config.json
+      XRAY_ENABLED: ${XRAY_ENABLED:-true}
+      HYSTERIA_ENABLED: ${HYSTERIA_ENABLED:-false}
+      SING_BOX_ENABLED: ${SING_BOX_ENABLED:-false}
+      SERVICE_ADDRESS: ${SERVICE_ADDRESS:-0.0.0.0}
+      SERVICE_PORT: ${SERVICE_PORT:-53042}
+      INSECURE: ${INSECURE:-false}
+      AUTH_GENERATION_ALGORITHM: ${AUTH_GENERATION_ALGORITHM:-xxh128}
+      XRAY_VLESS_REALITY_FLOW: ${XRAY_VLESS_REALITY_FLOW-xtls-rprx-vision}
+      XRAY_API_ADDRESS: ${XRAY_API_ADDRESS:-}
+      XRAY_RESTART_ON_FAILURE: ${XRAY_RESTART_ON_FAILURE:-true}
+      XRAY_RESTART_ON_FAILURE_INTERVAL: ${XRAY_RESTART_ON_FAILURE_INTERVAL:-2}
+      SSL_KEY_FILE: ${SSL_KEY_FILE:-/var/lib/marznode/server.key}
+      SSL_CERT_FILE: ${SSL_CERT_FILE:-/var/lib/marznode/server.cert}
+      SSL_CLIENT_CERT_FILE: ${SSL_CLIENT_CERT_FILE:-/var/lib/marznode/client.pem}
+      DEBUG: ${DEBUG:-false}
+    volumes:
+      - ${MARZGO_DATA_DIR:-/var/lib/marznode}:/var/lib/marznode
+EOF
+```
+
+3️⃣ Copy the panel certificate from Marzneshin (**Settings → Certificate**), paste it here, then save with Ctrl+O, Enter, Ctrl+X.
+
+```sh
+nano /root/panel.pem
+```
+
+4️⃣ Put your Xray config at `/root/xray_config.json`. Every inbound needs a unique `tag`. To start with a simple VMess inbound on port 2086, run this:
+
+```sh
+cat > /root/xray_config.json <<'EOF'
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [
+    {"tag": "vmess TCP", "listen": "0.0.0.0", "port": 2086, "protocol": "vmess",
+     "settings": {}, "streamSettings": {"network": "tcp", "security": "none"}}
+  ],
+  "outbounds": [
+    {"protocol": "freedom", "tag": "direct"},
+    {"protocol": "blackhole", "tag": "block"}
+  ],
+  "routing": {"rules": [{"type": "field", "ip": ["geoip:private"], "outboundTag": "block"}]}
+}
+EOF
+```
+
+5️⃣ Copy both files into the data folder. The container runs as user `10001`, so that user owns it.
+
+```sh
+install -d -o 10001 -g 10001 -m 0700 /var/lib/marznode && install -o 10001 -g 10001 -m 0600 /root/xray_config.json /var/lib/marznode/xray_config.json && install -o 10001 -g 10001 -m 0600 /root/panel.pem /var/lib/marznode/client.pem
+```
+
+6️⃣ Set the panel port to 5566.
+
+```sh
+echo 'SERVICE_PORT=5566' > /opt/marzgo/.env
+```
+
+7️⃣ Check the setup. Continue only when it prints `node preflight passed`.
+
+```sh
+cd /opt/marzgo && docker compose pull && docker compose run --rm --no-deps marznode -check
+```
+
+8️⃣ Start the node and watch the log. The panel port opens about 13 seconds after start.
+
+```sh
+docker compose up -d && sleep 15 && docker compose logs --tail=50 marznode
+```
+
+✅ Now [connect the panel](#connect-the-panel).
+
+---
+
+## B. Docker: migrate from Python Marznode
+
+This replaces a running `dawsh/marznode` container and keeps the same panel entry, port and tags. Stopping the old node drops active connections, so pick a quiet time. The old container stays on the server for rollback. **Keep this shell open until the end**, because later steps use the variables set here.
+
+1️⃣ In the panel, back up the database and write down the node's address, port, connection backend and every inbound tag. Move any Hysteria or sing-box users to Xray first, because Marzgo runs Xray only.
+
+2️⃣ Find the old container name with `docker ps`, put it in the first line, and record its settings.
+
+```sh
+old_container=marznode-marznode-1
+docker inspect -f '{{json .Config.Env}}' "$old_container"; docker inspect -f '{{json .Mounts}}' "$old_container"
+old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$old_container"); echo "restart=$old_restart"
+```
+
+Note `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any `XRAY_VLESS_REALITY_FLOW` from the output.
+
+3️⃣ Back up the old image, data and server keys. If the mounts in step 2 show another host folder or the env shows other key paths, use those.
+
+```sh
+backup_dir=$(mktemp -d /root/marzgo-migration.XXXXXXXX) && docker image save -o "$backup_dir/python-image.tar" "$(docker inspect -f '{{.Image}}' "$old_container")" && cp -a /var/lib/marznode "$backup_dir/data"
+docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert"; docker cp "$old_container:/app/server.key" "$backup_dir/server.key"; ls -l "$backup_dir"
+```
+
+4️⃣ Install Docker and create the Compose file: do [A 1️⃣](#a-docker-new-node) and [A 2️⃣](#a-docker-new-node) if you haven't yet.
+
+5️⃣ Copy the old data into a new folder `/var/lib/marzgo`, with the old keys so the panel keeps trusting the node.
+
+```sh
+install -d -m 0700 /var/lib/marzgo && cp -a "$backup_dir/data/." /var/lib/marzgo/ && install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/ && chown -hR 10001:10001 /var/lib/marzgo && ls -l /var/lib/marzgo
+```
+
+The folder must contain `xray_config.json` and `client.pem` (the panel certificate). Rename them if they have other names.
+
+6️⃣ Write the old node's settings. Change any value that differs from what step 2 showed.
+
+```sh
+cat > /opt/marzgo/.env <<'EOF'
+MARZGO_DATA_DIR=/var/lib/marzgo
+SERVICE_ADDRESS=0.0.0.0
+SERVICE_PORT=5566
+INSECURE=false
+AUTH_GENERATION_ALGORITHM=xxh128
+EOF
+```
+
+Use `INSECURE=true` only if the old node used the plaintext `grpcio` backend.
+
+7️⃣ Check while the old node is still running. Continue only on `node preflight passed`, and make sure the tags in `/var/lib/marzgo/xray_config.json` match the ones you wrote down.
+
+```sh
+cd /opt/marzgo && docker compose pull && docker compose run --rm --no-deps marznode -check
+```
+
+8️⃣ Switch: stop the old node and start Marzgo.
+
+```sh
+docker update --restart=no "$old_container" && docker stop "$old_container" && docker compose up -d && sleep 15 && docker compose logs --tail=50 marznode
+```
+
+9️⃣ In the panel, wait for the same node to turn healthy. Check that the tags, hosts and services are unchanged, and that an existing user and a new test user can both connect.
+
+🔟 If something is wrong, roll back to the old node:
+
+```sh
+cd /opt/marzgo && docker compose rm --stop --force marznode && docker start "$old_container" && docker update --restart="$old_restart" "$old_container"
+```
+
+---
+
+## C. No Docker: new node
+
+Marzgo runs as a normal Linux service under systemd. You build it once from source and install Xray **26.11.9**, the version Marzgo is tested with. Works on amd64 and arm64. **Keep this shell open until the end**, because step 3️⃣ uses the variables from step 1️⃣.
+
+1️⃣ Install the tools and the latest Go.
+
+```sh
+apt-get update -y && apt-get install -y ca-certificates curl git unzip nano
+case "$(uname -m)" in x86_64) ARCH=amd64 XRAY_ZIP=Xray-linux-64.zip ;; aarch64) ARCH=arm64 XRAY_ZIP=Xray-linux-arm64-v8a.zip ;; *) echo "unsupported CPU" ;; esac
+GO_VERSION=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1) && curl -fsSL "https://go.dev/dl/$GO_VERSION.linux-$ARCH.tar.gz" -o /tmp/go.tgz && rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && export PATH=/usr/local/go/bin:$PATH && go version
+```
+
+2️⃣ Download and build Marzgo.
+
+```sh
+git clone https://github.com/amirmohamadamini/marzgo.git /root/marzgo && cd /root/marzgo && CGO_ENABLED=0 go build -trimpath -o /tmp/marzgo ./cmd/marzgo && install -m 0755 /tmp/marzgo /usr/local/bin/marzgo
+```
+
+3️⃣ Download Xray 26.11.9, check its checksum and install it.
+
+```sh
+cd /tmp && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$XRAY_ZIP" && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$XRAY_ZIP.dgst"
+echo "$(sed -n 's/^SHA2-256= //p' "$XRAY_ZIP.dgst")  $XRAY_ZIP" | sha256sum -c && rm -rf /tmp/xray && unzip -q "$XRAY_ZIP" -d /tmp/xray && install -m 0755 /tmp/xray/xray /usr/local/bin/xray && install -d /usr/local/share/xray && install -m 0644 /tmp/xray/geoip.dat /tmp/xray/geosite.dat /usr/local/share/xray/ && xray version
+```
+
+4️⃣ Copy the panel certificate from Marzneshin (**Settings → Certificate**), paste it here, then save with Ctrl+O, Enter, Ctrl+X.
+
+```sh
+nano /root/panel.pem
+```
+
+5️⃣ Put your Xray config at `/root/xray_config.json`. Every inbound needs a unique `tag`. The example in [A 4️⃣](#a-docker-new-node) works here too.
+
+```sh
+nano /root/xray_config.json
+```
+
+6️⃣ Create the `marzgo` user and its data folder.
+
+```sh
+id marzgo >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin marzgo
+install -d -o marzgo -g marzgo -m 0700 /var/lib/marznode && install -o marzgo -g marzgo -m 0600 /root/xray_config.json /var/lib/marznode/xray_config.json && install -o marzgo -g marzgo -m 0600 /root/panel.pem /var/lib/marznode/client.pem
+```
+
+7️⃣ Write the settings file.
+
+```sh
+install -d -m 0755 /etc/marzgo && cat > /etc/marzgo/.env <<'EOF'
+SERVICE_PORT=5566
+XRAY_EXECUTABLE_PATH=/usr/local/bin/xray
+XRAY_ASSETS_PATH=/usr/local/share/xray
+XRAY_CONFIG_PATH=/var/lib/marznode/xray_config.json
+SSL_CLIENT_CERT_FILE=/var/lib/marznode/client.pem
+SSL_CERT_FILE=/var/lib/marznode/server.cert
+SSL_KEY_FILE=/var/lib/marznode/server.key
+XRAY_RESTART_ON_FAILURE=true
+XRAY_RESTART_ON_FAILURE_INTERVAL=2
+EOF
+chown root:marzgo /etc/marzgo/.env && chmod 0640 /etc/marzgo/.env
+```
+
+8️⃣ Create the systemd service.
+
+```sh
+cat > /etc/systemd/system/marzgo.service <<'EOF'
+[Unit]
+Description=Marzgo node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=marzgo
+Group=marzgo
+WorkingDirectory=/etc/marzgo
+ExecStart=/usr/local/bin/marzgo
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+```
+
+9️⃣ Check the setup. Continue only when it prints `node preflight passed`.
+
+```sh
+cd /etc/marzgo && runuser -u marzgo -- /usr/local/bin/marzgo -check
+```
+
+🔟 Start the node and watch the log. The panel port opens about 13 seconds after start.
+
+```sh
+systemctl enable --now marzgo && sleep 15 && journalctl -u marzgo -n 50 --no-pager
+```
+
+✅ Now [connect the panel](#connect-the-panel).
+
+If your Xray config uses TLS certificates (for example from `/etc/letsencrypt`), the `marzgo` user must be able to read them.
+
+---
+
+## D. No Docker: migrate from Python Marznode
+
+This replaces a running `dawsh/marznode` container with Marzgo as a systemd service, keeping the same panel entry, port and tags. The old container stays on the server for rollback. **Keep this shell open until the end.**
+
+1️⃣ to 3️⃣ Do [B 1️⃣, 2️⃣ and 3️⃣](#b-docker-migrate-from-python-marznode): back up the panel, record the old container and back up its image, data and keys.
+
+4️⃣ Install Go, Marzgo and Xray: do [C 1️⃣, 2️⃣ and 3️⃣](#c-no-docker-new-node).
+
+5️⃣ Create the `marzgo` user and copy the old data into a new folder `/var/lib/marzgo`, with the old keys.
+
+```sh
+id marzgo >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin marzgo
+install -d -m 0700 /var/lib/marzgo && cp -a "$backup_dir/data/." /var/lib/marzgo/ && install -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/ && chown -hR marzgo:marzgo /var/lib/marzgo && ls -l /var/lib/marzgo
+```
+
+The folder must contain `xray_config.json` and `client.pem` (the panel certificate). Rename them if they have other names.
+
+6️⃣ Write the old node's settings. Change any value that differs from what B 2️⃣ showed, and add `XRAY_VLESS_REALITY_FLOW` if the old node set it.
+
+```sh
+install -d -m 0755 /etc/marzgo && cat > /etc/marzgo/.env <<'EOF'
+SERVICE_ADDRESS=0.0.0.0
+SERVICE_PORT=5566
+INSECURE=false
+AUTH_GENERATION_ALGORITHM=xxh128
+XRAY_EXECUTABLE_PATH=/usr/local/bin/xray
+XRAY_ASSETS_PATH=/usr/local/share/xray
+XRAY_CONFIG_PATH=/var/lib/marzgo/xray_config.json
+SSL_CLIENT_CERT_FILE=/var/lib/marzgo/client.pem
+SSL_CERT_FILE=/var/lib/marzgo/server.cert
+SSL_KEY_FILE=/var/lib/marzgo/server.key
+XRAY_RESTART_ON_FAILURE=true
+XRAY_RESTART_ON_FAILURE_INTERVAL=2
+EOF
+chown root:marzgo /etc/marzgo/.env && chmod 0640 /etc/marzgo/.env
+```
+
+7️⃣ Create the systemd service: do [C 8️⃣](#c-no-docker-new-node).
+
+8️⃣ Check while the old node is still running. Continue only on `node preflight passed`, and make sure the tags in `/var/lib/marzgo/xray_config.json` match the ones you wrote down.
+
+```sh
+cd /etc/marzgo && runuser -u marzgo -- /usr/local/bin/marzgo -check
+```
+
+9️⃣ Switch: stop the old node and start Marzgo. Then check the panel as in [B 9️⃣](#b-docker-migrate-from-python-marznode).
+
+```sh
+docker update --restart=no "$old_container" && docker stop "$old_container" && systemctl enable --now marzgo && sleep 15 && journalctl -u marzgo -n 50 --no-pager
+```
+
+🔟 If something is wrong, roll back to the old node:
+
+```sh
+systemctl disable --now marzgo && docker start "$old_container" && docker update --restart="$old_restart" "$old_container"
+```
+
+---
+
+## Connect the panel
+
+1️⃣ Open TCP **5566** to the panel's IP, and your proxy ports (such as 2086) to clients, in the server firewall and the provider's firewall.
+
+2️⃣ In Marzneshin, go to **Nodes → Add Node**: enter the server IP, **Port** `5566`, **Connection Backend** `grpclib`. It should turn healthy and show your inbound tags.
+
+3️⃣ In **Hosts**, set each new inbound's address to the domain or IP clients use. Add the inbound to a service and the service to a test user.
+
+4️⃣ Import the test user's subscription in a client and open a website through it.
+
+---
+
+## Update
+
+Updating restarts Xray, which drops open connections for a few seconds.
+
+**With Docker:**
+
+```sh
+cd /opt/marzgo && docker compose pull && docker compose run --rm --no-deps marznode -check && docker compose up -d
+```
+
+To stay on one version, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `/opt/marzgo/.env` using a tag from [Docker Hub](https://hub.docker.com/r/amiramini/marzgo/tags). To roll back, set it to the previous tag and run the same command.
+
+**Without Docker:**
+
+```sh
+export PATH=/usr/local/go/bin:$PATH && cd /root/marzgo && git pull --ff-only && CGO_ENABLED=0 go build -trimpath -o /tmp/marzgo ./cmd/marzgo && cp /usr/local/bin/marzgo /usr/local/bin/marzgo.old && install -m 0755 /tmp/marzgo /usr/local/bin/marzgo && cd /etc/marzgo && runuser -u marzgo -- /usr/local/bin/marzgo -check && systemctl restart marzgo
+```
+
+To roll back, run `install -m 0755 /usr/local/bin/marzgo.old /usr/local/bin/marzgo && systemctl restart marzgo`.
+
+---
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Node stays disconnected in the panel | Port 5566 open to the panel? `client.pem` is the full panel certificate? Backend set to `grpclib`? |
+| `-check` fails | Read the error line. Usually a bad JSON config, a missing file or a file the node user can't read. |
+| Node healthy but clients can't connect | Host address in the panel, proxy port open in the firewall, and the port in the Xray config all match? |
+| See the logs | Docker: `cd /opt/marzgo && docker compose logs --tail=100 marznode` · No Docker: `journalctl -u marzgo -n 100 --no-pager` |
+
+More detail: [Deploy with Docker](docs/docker-hub.md) · [Settings](OPERATIONS.md#compose-settings) · [Xray config and subscriptions](OPERATIONS.md#xray-configuration-and-subscriptions)
