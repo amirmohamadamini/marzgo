@@ -1,82 +1,92 @@
 # Marzgo
 
-Marzgo is a Go node that connects the Marzneshin panel to Xray. Building and running the node requires no Python. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. Choose **[fresh install](docs/installation.md)** for a new node or **[migration](docs/migration.md)** to keep an existing node’s subscriptions and panel entry. To deploy with only Docker and the Docker Hub image, without cloning this repository, use **[Deploy from Docker Hub](docs/docker-hub.md)**.
+Marzgo is a Go node that connects the Marzneshin panel to Xray. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. The node needs no Python.
 
-## Get the code
+The default way to run Marzgo is **Docker with the published image [`amiramini/marzgo`](https://hub.docker.com/r/amiramini/marzgo)** (amd64 and arm64). The node host needs only Docker and two small files, not a copy of this repository. Pick one:
 
-On the Linux node host, use an account with Docker Engine and the Compose plugin. You also need a Marzneshin administrator who can manage nodes and certificates. Run the remaining commands from the checkout.
+- **[New node](#install-a-new-node)** for a fresh host.
+- **[Migrate from the Python Marznode](#migrate-from-the-python-marznode)** to keep an existing node's panel entry, inbound tags and subscriptions.
+- **[Update, pin or roll back](docs/docker-hub.md#update-pin-or-roll-back)** for a node that already runs Marzgo.
+
+The full walkthrough with every command is in **[Deploy with Docker](docs/docker-hub.md)**. The sections below are the short version.
+
+## Layout on the node
+
+Run every command in a root shell (`sudo -i`).
+
+- `/opt/marzgo` holds `compose.yml` and `.env`. The Compose project is named `marzgo-go`, so `docker compose` commands run from `/opt/marzgo` need no `-p`.
+- The data directory (`/var/lib/marznode` for a new node) holds the Xray config, the panel certificate (`client.pem`) and the node's management keys. The container mounts it at `/var/lib/marznode` and runs as UID and GID `10001`.
+
+First [install Docker and create `/opt/marzgo/compose.yml`](docs/docker-hub.md#shared-setup). Skip the Docker install if `docker compose version` already works.
+
+## Install a new node
+
+1. **Save the panel certificate.** In Marzneshin, open **Settings → Certificate** and save the complete public certificate as `/root/panel.pem`. The panel keeps its private key.
+2. **Prepare the Xray config** at `/root/xray_config.json`. Give every inbound the panel should manage a unique `tag`. The guide has a [minimal VMess example](docs/docker-hub.md#2-prepare-the-xray-config).
+3. **Create the data directory, choose the management port, check and start.** This example uses port `5566`.
 
 ```sh
-docker compose version
-git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git
-cd marzgo
+install -d -o 10001 -g 10001 -m 0700 /var/lib/marznode
+install -o 10001 -g 10001 -m 0600 /root/xray_config.json /var/lib/marznode/xray_config.json
+install -o 10001 -g 10001 -m 0600 /root/panel.pem /var/lib/marznode/client.pem
+printf '%s\n' 'SERVICE_PORT=5566' > /opt/marzgo/.env
+cd /opt/marzgo
+docker compose pull
+docker compose run --rm --no-deps marznode -check
+docker compose up -d
+docker compose logs --tail=50 marznode
 ```
 
-## Run the node
+Continue only after the check prints `node preflight passed`. On first start, Marzgo creates its server certificate and key in the data directory. Allow at least 13 seconds before the management port opens.
 
-1. **Prepare the two input files.** Use your Xray config with a unique tag on each managed inbound. The bundled `xray_config.json` is an editable example using unencrypted VMess on TCP `2086`. In the panel, open **Settings → Certificate** and save the complete public certificate as `panel.pem` outside the checkout. The panel keeps its private key.
-2. **Initialize the data directory and start the node.** Substitute paths to your two files below. The helper creates a new directory and refuses to overwrite an existing one. If migrating an existing node, use the next section instead.
+4. **Connect the panel.** Allow the panel host to reach TCP `5566` and clients to reach your proxy ports. In **Nodes → Add Node**, enter the node address, set **Port** to `5566` and **Connection Backend** to **grpclib**.
+5. **Test a subscription.** In **Hosts**, set the discovered inbound's address to the hostname clients use. Assign the inbound to a service and the service to a test user, then open a fresh connection through that user's subscription.
+
+If Xray reads proxy certificates or other files outside the data directory, mount them into the container and make them readable by UID `10001`. Other settings, such as a plaintext `grpcio` listener, are in the [settings table](OPERATIONS.md#compose-settings).
+
+## Migrate from the Python Marznode
+
+**Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
+
+Follow **[Migrate from the Python Marznode](docs/docker-hub.md#migrate-from-the-python-marznode)** step by step. In short:
+
+1. **Record and back up.** Back up the panel database and record the node's port, connection backend, exact inbound tags and their host and service assignments. On the node, record the old container's name, restart policy, mounts and environment, then save its image, data and server keypair.
+2. **Stage a separate data directory**, such as `/var/lib/marzgo`, with `xray_config.json`, `client.pem` and the old `server.cert` and `server.key`, owned by UID `10001`.
+3. **Match the old settings** in `/opt/marzgo/.env`: `MARZGO_DATA_DIR`, `SERVICE_ADDRESS`, `SERVICE_PORT`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom `XRAY_VLESS_REALITY_FLOW`. A node on port `5566` must keep `5566`. A localhost plaintext node must keep its loopback bind and `INSECURE=true`.
+4. **Check while the old node still serves**, then compare the exact tags in the staged config with your record. The inbound count cannot catch a renamed tag.
 
 ```sh
-sudo ./scripts/marzgoctl init /var/lib/marznode /absolute/path/to/xray_config.json /absolute/path/to/panel.pem
-./scripts/marzgoctl check -p marzgo-go && ./scripts/marzgoctl start -p marzgo-go
-docker compose -p marzgo-go logs --tail=50 marznode
+cd /opt/marzgo
+docker compose pull
+docker compose run --rm --no-deps marznode -check
 ```
 
-3. **Connect the panel.** Allow the panel host to reach the node on TCP `53042` and let clients reach the configured proxy ports. In **Nodes → Add Node**, enter the node address, set **Port** to `53042` and **Connection Backend** to **grpclib**. Allow at least 13 seconds for the management listener to start. Marzgo creates its server certificate and key in the data directory.
-4. **Create a working subscription.** In **Hosts**, set the discovered inbound’s address to the public hostname clients will use. Assign the inbound to a service and the service to a test user. Import the subscription in a client and open a fresh connection through the proxy.
-
-If Xray reads proxy certificates or other files outside the data directory, mount them at the paths the config references. For another data directory or management port, set `MARZGO_DATA_DIR` or `SERVICE_PORT` in the checkout’s `.env` before starting. The [settings table](OPERATIONS.md#compose-settings) covers custom paths and plaintext deployments.
-
-## Migrate an existing Python node
-
-**Keep the original panel entry and Xray tags.** The panel removes missing inbounds during discovery and can drop their host and service associations. Use this procedure for an Xray-only node. Move any sing-box or Hysteria users to working Xray inbounds first.
-
-### 1. Prepare while the old node serves
-
-- Back up the panel database and record the backend name, exact inbound tags and their host/service assignments.
-- On the node, identify the **old node container**, image ID and restart policy. Save its image, original deployment files, mounted data, Xray source and certificates in private storage. Some Python images keep their server keypair inside the container. [Inspection and backup commands](OPERATIONS.md#1-record-the-live-configuration-and-make-backups)
-- Copy the backed-up data to a separate directory such as `/var/lib/marzgo`. Put the original source at `xray_config.json`. For mutual TLS, copy the existing server certificate, private key and trusted panel certificate to `server.cert`, `server.key` and `client.pem` or configure their actual paths. The container runs as UID and GID `10001`. Grant it write access to the staged directory and read access to its credentials. Retain all additional Xray mounts. [Staging commands](OPERATIONS.md#2-stage-go-alongside-the-old-project)
-- Set `MARZGO_DATA_DIR=/var/lib/marzgo` in the new checkout’s `.env`. Match the live `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom REALITY flow. For example, a node on port `5566` must keep that port. A localhost plaintext node must retain its loopback bind and `grpcio` mode.
-
-Choose a Compose project name different from the original node’s project. The examples use `marzgo-go`. Pull the published image (`amiramini/marzgo` on Docker Hub) and validate the inputs with the original node still running:
+5. **Switch.** Pause any automation that starts the old node. In the shell where `old_container` and `old_restart` are set from step 1:
 
 ```sh
-./scripts/marzgoctl check -p marzgo-go
-```
-
-Continue after `node preflight passed`. Compare the candidate’s **exact** backend name and tags with the saved panel inventory. An inbound count alone cannot detect renames. To verify the actual discovery reply, rehearse on an isolated panel entry with separate data and unused listener ports. Compose uses host networking, so a different project name alone cannot isolate ports.
-
-### 2. Switch during a maintenance window
-
-The switch closes active proxy connections. Pause automation that starts the old service. Set `old_container` to the actual name shown by `docker ps` and keep this shell open for rollback. Use the same Compose project and options on every candidate command. For extra mounts, for example, append `-f compose.yml -f site.yml` to both helper commands and use the same files for logs and rollback.
-
-```sh
-old_container=REPLACE_WITH_OLD_NODE_CONTAINER
-old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' "$old_container")
 docker update --restart=no "$old_container" &&
   docker stop "$old_container" &&
-  ./scripts/marzgoctl start -p marzgo-go
-docker compose -p marzgo-go logs --tail=50 marznode
+  docker compose up -d
+docker compose logs --tail=50 marznode
 ```
 
-### 3. Verify with a real user
+6. **Verify with real users.** Wait for the same panel entry to reconnect. Check the original tags, hosts and services, open a fresh connection with an existing subscription on every transport in use, and confirm a newly assigned test user connects and its traffic increases. If a new or reset user fails, save the username, tag, time and logs **before** restarting anything, because a restart sends a full user snapshot that can hide the failure.
 
-Wait for the existing panel entry to reconnect and send its full user snapshot. Check the original tags, host addresses and service assignments. Test a **fresh connection** with an existing subscription, then create a test user assigned to this node and connect. For the quota-reset case, reset an exhausted test account and reconnect with its existing subscription. Confirm its traffic increases in the panel. A healthy status alone only proves management connectivity.
+### Roll back
 
-If a new or reset user still fails while existing clients work, record the username, inbound tag, time and node logs **before restarting**. A full snapshot can restore access and erase evidence of the missed update. Avoid sharing credentials or subscription links.
-
-## Rollback
-
-From the same shell and checkout, stop the Go container and return to the original container and restart policy:
+From `/opt/marzgo`, in the same shell:
 
 ```sh
-docker compose -p marzgo-go rm --stop --force marznode &&
+docker compose rm --stop --force marznode &&
   docker start "$old_container" &&
   docker update --restart="$old_restart" "$old_container"
 ```
 
-Verify panel health, inventory and a fresh client connection. Re-enable the original deployment automation. If discovery already removed host or service associations, recover those from the panel backup. For a missing original container or a rollback using the historical checkout, see [rollback options](OPERATIONS.md#rollback).
+Verify panel health, inventory and a fresh client connection. If discovery already removed host or service assignments, restore them from the panel backup. For a missing old container, see [rollback options](OPERATIONS.md#rollback).
+
+## Run from a source checkout
+
+To build the image yourself or use the `marzgoctl` helper from a Git checkout, follow the checkout-based [installation](docs/installation.md) and [migration](docs/migration.md) guides. An existing checkout-based node can [move to the Docker layout](docs/docker-hub.md#move-an-existing-marzgo-checkout-to-this-layout) without touching its data.
 
 ## Xray configuration and subscriptions
 

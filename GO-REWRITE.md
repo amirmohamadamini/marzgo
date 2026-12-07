@@ -104,7 +104,7 @@ With the panel and Xray fixture variables set as above, repeat this gate with `g
 
 ## Standalone Go deployment
 
-The standard gRPC health service reports Xray availability, including while automatic recovery is disabled. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Run the node](README.md#run-the-node)
+The standard gRPC health service reports Xray availability, including while automatic recovery is disabled. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Install a new node](README.md#install-a-new-node)
 
 Test the recorded discovery vectors with `go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
 

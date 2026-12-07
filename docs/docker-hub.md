@@ -1,6 +1,6 @@
-# Deploy Marzgo from Docker Hub
+# Deploy Marzgo with Docker
 
-This guide needs only Docker and the public image [`amiramini/marzgo`](https://hub.docker.com/r/amiramini/marzgo). It does not need access to the Git repository. The image runs on amd64 and arm64 hosts.
+This is the default way to run Marzgo, and the [README](../README.md) summarizes it. This guide needs only Docker and the public image [`amiramini/marzgo`](https://hub.docker.com/r/amiramini/marzgo). It does not need access to the Git repository. The image runs on amd64 and arm64 hosts.
 
 Everything lives in two places on the node:
 
