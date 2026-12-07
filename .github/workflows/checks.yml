@@ -69,9 +69,9 @@ jobs:
           export PANEL_FIXTURES_DIR="$GITHUB_WORKSPACE/.fixtures/legacy/integration"
           "$PANEL_PYTHON" -m pip install -r "$PANEL_ROOT/requirements.txt"
           curl --fail --location --silent --show-error \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
+            https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-64.zip \
             -o "$RUNNER_TEMP/xray.zip"
-          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
+          printf '%s  %s\n' b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf \
             "$RUNNER_TEMP/xray.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
           export XRAY_BIN="$RUNNER_TEMP/xray/xray"

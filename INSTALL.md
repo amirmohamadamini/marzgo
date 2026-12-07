@@ -188,7 +188,7 @@ cd /opt/marzgo && docker compose rm --stop --force marznode && docker start "$ol
 
 ## C. No Docker: new node
 
-Marzgo runs as a normal Linux service under systemd. You build it once from source and install Xray **26.11.9**, the version Marzgo is tested with. Works on amd64 and arm64. **Keep this shell open until the end**, because step 3️⃣ uses the variables from step 1️⃣.
+Marzgo runs as a normal Linux service under systemd. You build it once from source and install Xray **26.6.27**, the version Marzgo is tested with. Works on amd64 and arm64. **Keep this shell open until the end**, because step 3️⃣ uses the variables from step 1️⃣.
 
 1️⃣ Install the tools and the latest Go.
 
@@ -204,10 +204,10 @@ GO_VERSION=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1) && curl -fsS
 git clone https://github.com/amirmohamadamini/marzgo.git /root/marzgo && cd /root/marzgo && CGO_ENABLED=0 go build -trimpath -o /tmp/marzgo ./cmd/marzgo && install -m 0755 /tmp/marzgo /usr/local/bin/marzgo
 ```
 
-3️⃣ Download Xray 26.11.9, check its checksum and install it.
+3️⃣ Download Xray 26.6.27, check its checksum and install it.
 
 ```sh
-cd /tmp && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$XRAY_ZIP" && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$XRAY_ZIP.dgst"
+cd /tmp && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/$XRAY_ZIP" && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/$XRAY_ZIP.dgst"
 echo "$(sed -n 's/^SHA2-256= //p' "$XRAY_ZIP.dgst")  $XRAY_ZIP" | sha256sum -c && rm -rf /tmp/xray && unzip -q "$XRAY_ZIP" -d /tmp/xray && install -m 0755 /tmp/xray/xray /usr/local/bin/xray && install -d /usr/local/share/xray && install -m 0644 /tmp/xray/geoip.dat /tmp/xray/geosite.dat /usr/local/share/xray/ && xray version
 ```
 
