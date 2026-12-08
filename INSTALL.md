@@ -188,20 +188,29 @@ cd /opt/marzgo && docker compose rm --stop --force marznode && docker start "$ol
 
 ## C. No Docker: new node
 
-Marzgo runs as a normal Linux service under systemd. You build it once from source and install Xray **26.6.27**, the version Marzgo is tested with. Works on amd64 and arm64. **Keep this shell open until the end**, because step 3️⃣ uses the variables from step 1️⃣.
+Marzgo runs as a Linux service under systemd. Install the latest Marzgo release for amd64 or arm64 and the tested Xray version **26.6.27**. Keep this shell open through step 3️⃣ to reuse the architecture settings.
 
-1️⃣ Install the tools and the latest Go.
+1️⃣ Install the tools and select the release files for this CPU.
 
 ```sh
-apt-get update -y && apt-get install -y ca-certificates curl git unzip nano
-case "$(uname -m)" in x86_64) ARCH=amd64 XRAY_ZIP=Xray-linux-64.zip ;; aarch64) ARCH=arm64 XRAY_ZIP=Xray-linux-arm64-v8a.zip ;; *) echo "unsupported CPU" ;; esac
-GO_VERSION=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1) && curl -fsSL "https://go.dev/dl/$GO_VERSION.linux-$ARCH.tar.gz" -o /tmp/go.tgz && rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && export PATH=/usr/local/go/bin:$PATH && go version
+apt-get update -y && apt-get install -y ca-certificates curl unzip nano
+case "$(uname -m)" in x86_64) ARCH=amd64 XRAY_ZIP=Xray-linux-64.zip ;; aarch64) ARCH=arm64 XRAY_ZIP=Xray-linux-arm64-v8a.zip ;; *) echo "unsupported CPU"; exit 1 ;; esac
 ```
 
-2️⃣ Download and build Marzgo.
+2️⃣ Download the latest Marzgo binary into a fresh directory, verify its SHA-256 checksum and install it.
 
 ```sh
-git clone https://github.com/amirmohamadamini/marzgo.git /root/marzgo && cd /root/marzgo && CGO_ENABLED=0 go build -trimpath -o /tmp/marzgo ./cmd/marzgo && install -m 0755 /tmp/marzgo /usr/local/bin/marzgo
+(
+  set -e
+  download_dir=$(mktemp -d)
+  trap 'rm -rf "$download_dir"' EXIT
+  cd "$download_dir"
+  release=https://github.com/amirmohamadamini/marzgo/releases/latest/download
+  curl -fsSLO "$release/marzgo-linux-$ARCH"
+  curl -fsSLO "$release/SHA256SUMS"
+  sha256sum --ignore-missing -c SHA256SUMS
+  install -m 0755 "marzgo-linux-$ARCH" /usr/local/bin/marzgo
+)
 ```
 
 3️⃣ Download Xray 26.6.27, check its checksum and install it.
@@ -217,11 +226,7 @@ echo "$(sed -n 's/^SHA2-256= //p' "$XRAY_ZIP.dgst")  $XRAY_ZIP" | sha256sum -c &
 nano /root/panel.pem
 ```
 
-5️⃣ Put your Xray config at `/root/xray_config.json`. Every inbound needs a unique `tag`. The example in [A 4️⃣](#a-docker-new-node) works here too.
-
-```sh
-nano /root/xray_config.json
-```
+5️⃣ Copy your tagged Xray config to `/root/xray_config.json`, or run the VMess example command in [A, step 4️⃣](#a-docker-new-node) to create it.
 
 6️⃣ Create the `marzgo` user and its data folder.
 
@@ -299,7 +304,7 @@ This replaces a running `dawsh/marznode` container with Marzgo as a systemd serv
 
 1️⃣ to 3️⃣ Do [B 1️⃣, 2️⃣ and 3️⃣](#b-docker-migrate-from-python-marznode): back up the panel, record the old container and back up its image, data and keys.
 
-4️⃣ Install Go, Marzgo and Xray: do [C 1️⃣, 2️⃣ and 3️⃣](#c-no-docker-new-node).
+4️⃣ Install the verified Marzgo and Xray binaries by following [C, steps 1️⃣ through 3️⃣](#c-no-docker-new-node).
 
 5️⃣ Create the `marzgo` user and copy the old data into a new folder `/var/lib/marzgo`, with the old keys.
 
@@ -374,15 +379,21 @@ Updating restarts Xray, which drops open connections for a few seconds.
 cd /opt/marzgo && docker compose pull && docker compose run --rm --no-deps marznode -check && docker compose up -d
 ```
 
-To stay on one version, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `/opt/marzgo/.env` using a release such as `0.1.0` from [Docker Hub](https://hub.docker.com/r/amiramini/marzgo/tags). The [changelog](CHANGELOG.md) lists what each release changes. To roll back, set it to the previous tag and run the same command.
+To stay on one version, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `/opt/marzgo/.env` using a tag listed on [Docker Hub](https://hub.docker.com/r/amiramini/marzgo/tags). For example, use `MARZGO_IMAGE=amiramini/marzgo:0.1.1` once that tag is published. Use `docker compose images` to see the tag in use. To roll back, set the previous tag and run the same command. See the [changelog](CHANGELOG.md).
 
 **Without Docker:**
 
+Back up the installed binary with `cp /usr/local/bin/marzgo /usr/local/bin/marzgo.old`, then repeat [steps 1–2 in section C](#c-no-docker-new-node) to install the latest release. Run the preflight before restarting.
+
 ```sh
-export PATH=/usr/local/go/bin:$PATH && cd /root/marzgo && git pull --ff-only && CGO_ENABLED=0 go build -trimpath -o /tmp/marzgo ./cmd/marzgo && cp /usr/local/bin/marzgo /usr/local/bin/marzgo.old && install -m 0755 /tmp/marzgo /usr/local/bin/marzgo && cd /etc/marzgo && runuser -u marzgo -- /usr/local/bin/marzgo -check && systemctl restart marzgo
+cd /etc/marzgo && runuser -u marzgo -- /usr/local/bin/marzgo -check && systemctl restart marzgo
 ```
 
 To roll back, run `install -m 0755 /usr/local/bin/marzgo.old /usr/local/bin/marzgo && systemctl restart marzgo`.
+
+### Move an existing Marzgo checkout to the Docker layout
+
+If your checkout already uses Compose project `marzgo-go`, complete [steps 1–2 in section A](#a-docker-new-node). Copy the checkout's `.env` to `/opt/marzgo/.env` if present and carry over any custom mounts or settings. Keep the existing data path and [prepare its ownership](docs/migration.md#upgrade-an-existing-marzgo-container) if the old image ran as root. Run the Docker update command above to replace the running container with the published image.
 
 ---
 
@@ -395,4 +406,4 @@ To roll back, run `install -m 0755 /usr/local/bin/marzgo.old /usr/local/bin/marz
 | Node healthy but clients can't connect | Host address in the panel, proxy port open in the firewall, and the port in the Xray config all match? |
 | See the logs | Docker: `cd /opt/marzgo && docker compose logs --tail=100 marznode` · No Docker: `journalctl -u marzgo -n 100 --no-pager` |
 
-More detail: [Deploy with Docker](docs/docker-hub.md) · [Settings](OPERATIONS.md#compose-settings) · [Xray config and subscriptions](OPERATIONS.md#xray-configuration-and-subscriptions)
+More detail: [Settings](OPERATIONS.md#compose-settings) · [Xray config and subscriptions](OPERATIONS.md#xray-configuration-and-subscriptions)

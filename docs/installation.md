@@ -1,6 +1,6 @@
 # Install Marzgo on Ubuntu or Debian
 
-This guide connects a fresh Linux node to an existing Marzneshin panel. The panel connects to TCP `5566`. Clients connect to the proxy port in your Xray configuration. Run the node commands in a root shell (`sudo -i`). This guide uses a Git checkout and the `marzgoctl` helper. The default and simpler path needs only Docker: follow [Deploy with Docker](docker-hub.md#new-node) unless you want the checkout.
+This guide connects a fresh Linux node to an existing Marzneshin panel using a Git checkout and the `marzgoctl` helper. The panel connects to TCP `5566`. Clients connect to the proxy port in your Xray configuration. Run the node commands in a root shell (`sudo -i`). For the default setup using the published Docker image, follow the [Docker install guide](../INSTALL.md#a-docker-new-node).
 
 ## 1️⃣ Install Docker Engine and Compose
 

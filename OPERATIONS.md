@@ -1,6 +1,6 @@
 # Marzgo operator reference
 
-The default deployment uses Docker and the published image, as described in the [README](README.md) and [Deploy with Docker](docs/docker-hub.md). This reference covers settings, the checkout-based Compose commands behind each migration step, and rollback details.
+The default deployment uses Docker and the published image, as described in the [README](README.md) and the [Docker install guide](INSTALL.md#a-docker-new-node). This reference covers settings, the checkout-based Compose commands behind each migration step, and rollback details.
 
 ## Compose settings
 
@@ -8,7 +8,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 
 | Setting | Compose default | When to change it |
 | --- | --- | --- |
-| `MARZGO_IMAGE` | `docker.io/amiramini/marzgo:latest` | Pin a release, for example `amiramini/marzgo:0.1.0` or `amiramini/marzgo:sha-1a2b3c4`. |
+| `MARZGO_IMAGE` | `docker.io/amiramini/marzgo:latest` | Pin a release, for example `amiramini/marzgo:0.1.1` or `amiramini/marzgo:sha-1a2b3c4`. |
 | `MARZGO_DATA_DIR` | `/var/lib/marznode` | Use a different host data directory. |
 | `SERVICE_ADDRESS`, `SERVICE_PORT` | `0.0.0.0`, `53042` | Choose the management bind address and port. Set the panel entry to the reachable address and port. |
 | `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |
