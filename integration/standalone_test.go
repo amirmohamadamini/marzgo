@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,27 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 	node := filepath.Join(t.TempDir(), "marzgo")
 	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", node, "../cmd/marzgo").CombinedOutput(); err != nil {
 		t.Fatalf("build standalone node: %v\n%s", err, out)
+	}
+
+	// The fixture starts its proxy client from XRAY_EXECUTABLE_PATH, and the
+	// node inherits the fixture's environment. With XRAY_CLIENT_BIN set, the
+	// fixture sees the client binary and a wrapper gives the node XRAY_BIN, so
+	// a client-side Xray defect cannot fail the node's server check.
+	clientXray := xray
+	if client := os.Getenv("XRAY_CLIENT_BIN"); client != "" {
+		path, err := exec.LookPath(client)
+		if err != nil {
+			t.Fatalf("XRAY_CLIENT_BIN: %v", err)
+		}
+		if clientXray, err = filepath.Abs(path); err != nil {
+			t.Fatal(err)
+		}
+		wrapper := filepath.Join(t.TempDir(), "marzgo-wrapper")
+		script := fmt.Sprintf("#!/bin/sh\nXRAY_EXECUTABLE_PATH=%s exec %s \"$@\"\n", shellQuote(xray), shellQuote(node))
+		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		node = wrapper
 	}
 
 	for _, transport := range []string{"grpcio", "grpclib"} {
@@ -59,7 +81,7 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 			if scriptName == "transport_client.py" && transport == "grpclib" {
 				algorithm = "xxh128"
 			}
-			cmd.Env = append(os.Environ(), "XRAY_EXECUTABLE_PATH="+xray, "XRAY_ASSETS_PATH="+dir,
+			cmd.Env = append(os.Environ(), "XRAY_EXECUTABLE_PATH="+clientXray, "XRAY_ASSETS_PATH="+dir,
 				"XRAY_ENABLED=true", "HYSTERIA_ENABLED=false", "SING_BOX_ENABLED=false", "XRAY_API_ADDRESS=",
 				"XRAY_CONFIG_PATH="+filepath.Join(dir, "xray.json"), "TASKS_RECORD_USER_USAGES_INTERVAL=30",
 				"SERVICE_ADDRESS=127.0.0.1", "SERVICE_PORT="+ports[0], "INSECURE="+strconv.FormatBool(transport == "grpcio"),
@@ -76,4 +98,8 @@ func runStandalone(t *testing.T, scriptName string, extraPorts int) {
 			t.Logf("%s", out)
 		})
 	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
