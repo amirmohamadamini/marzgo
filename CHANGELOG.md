@@ -4,6 +4,13 @@ Marzgo follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor
 
 To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y.Z` tag on that commit. CI tests the tag, publishes the `X.Y.Z` and `X.Y` Docker images, and creates the GitHub release with Linux binaries and the notes from this file.
 
+## [0.1.1] - 2026-12-08
+
+This patch fixes user synchronization after a panel reconnect and reorganizes the source tree.
+
+- Keeps user changes flowing after the panel reconnects: accepts the plaintext panel's keepalive pings and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+- Source is organized in layers (`internal/domain`, `service`, `transport`, `adapter`, `gen`, `app`) with live tests under `test/integration`; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## [0.1.0] - 2026-12-08
 
 First official release of Marzgo, a Go port of the Marznode node that runs one managed Xray process for an unchanged Marzneshin panel.
@@ -17,8 +24,6 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - Applies panel config saves with preflight, bounded user replay and rollback inside the panel's five-second deadline.
 - Recovers from Xray crashes and node restarts, and reloads changed TLS material without dropping connections when files are unchanged.
 - Keeps the Xray management API on a private Unix socket, separate from the panel listener.
-- Keeps user changes flowing after the panel reconnects: accepts the plaintext panel's keepalive pings and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
-- Source is organized in layers (`internal/domain`, `service`, `transport`, `adapter`, `gen`, `app`) with live tests under `test/integration`; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Distribution
 
@@ -27,4 +32,5 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - `marzgo -version` prints the release, and the startup log reports it.
 - Install, migration and rollback guides in [INSTALL.md](INSTALL.md), [README.md](README.md) and [OPERATIONS.md](OPERATIONS.md).
 
+[0.1.1]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.0

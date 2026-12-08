@@ -13,9 +13,9 @@ The default way to run Marzgo is **Docker with the published image [`amiramini/m
 
 - **[New node](#install-a-new-node)** for a fresh host.
 - **[Migrate from the Python Marznode](#migrate-from-the-python-marznode)** to keep an existing node's panel entry, inbound tags and subscriptions.
-- **[Update, pin or roll back](docs/docker-hub.md#update-pin-or-roll-back)** for a node that already runs Marzgo.
+- **[Update, pin or roll back](INSTALL.md#update)** for a node that already runs Marzgo.
 
-The full walkthrough with every command is in **[Deploy with Docker](docs/docker-hub.md)**. The sections below are the short version.
+The [Docker walkthrough](INSTALL.md#a-docker-new-node) has all the setup commands.
 
 ## Layout on the node
 
@@ -24,12 +24,12 @@ Run every command in a root shell (`sudo -i`).
 - `/opt/marzgo` holds `compose.yml` and `.env`. The Compose project is named `marzgo-go`, so `docker compose` commands run from `/opt/marzgo` need no `-p`.
 - The data directory (`/var/lib/marznode` for a new node) holds the Xray config, the panel certificate (`client.pem`) and the node's management keys. The container mounts it at `/var/lib/marznode` and runs as UID and GID `10001`.
 
-First [install Docker and create `/opt/marzgo/compose.yml`](docs/docker-hub.md#shared-setup). Skip the Docker install if `docker compose version` already works.
+First [install Docker and create `/opt/marzgo/compose.yml`](INSTALL.md#a-docker-new-node). Skip the Docker install if `docker compose version` already works.
 
 ## Install a new node
 
 1. **Save the panel certificate.** In Marzneshin, open **Settings → Certificate** and save the complete public certificate as `/root/panel.pem`. The panel keeps its private key.
-2. **Prepare the Xray config** at `/root/xray_config.json`. Give every inbound the panel should manage a unique `tag`. The guide has a [minimal VMess example](docs/docker-hub.md#2-prepare-the-xray-config).
+2. **Prepare the Xray config** at `/root/xray_config.json`. Give every inbound the panel should manage a unique `tag`. See step 4 of the [Docker walkthrough](INSTALL.md#a-docker-new-node) for a minimal VMess example.
 3. **Create the data directory, choose the management port, check and start.** This example uses port `5566`.
 
 ```sh
@@ -55,7 +55,7 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 **Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
 
-Follow **[Migrate from the Python Marznode](docs/docker-hub.md#migrate-from-the-python-marznode)** step by step. In short:
+Follow [Migrate from the Python Marznode](INSTALL.md#b-docker-migrate-from-python-marznode) for the full procedure.
 
 1. **Record and back up.** Back up the panel database and record the node's port, connection backend, exact inbound tags and their host and service assignments. On the node, record the old container's name, restart policy, mounts and environment, then save its image, data and server keypair.
 2. **Stage a separate data directory**, such as `/var/lib/marzgo`, with `xray_config.json`, `client.pem` and the old `server.cert` and `server.key`, owned by UID `10001`.
@@ -93,7 +93,7 @@ Verify panel health, inventory and a fresh client connection. If discovery alrea
 
 ## Run from a source checkout
 
-To build the image yourself or use the `marzgoctl` helper from a Git checkout, follow the checkout-based [installation](docs/installation.md) and [migration](docs/migration.md) guides. An existing checkout-based node can [move to the Docker layout](docs/docker-hub.md#move-an-existing-marzgo-checkout-to-this-layout) without touching its data.
+To build the image yourself or use the `marzgoctl` helper from a Git checkout, follow the checkout-based [installation](docs/installation.md) and [migration](docs/migration.md) guides. An existing checkout-based node can [move to the Docker layout](INSTALL.md#move-an-existing-marzgo-checkout-to-the-docker-layout) and keep its existing data path.
 
 ## Xray configuration and subscriptions
 
