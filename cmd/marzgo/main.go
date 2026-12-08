@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,12 +31,32 @@ import (
 	"marzgo/internal/xray"
 )
 
+// version is set at build time with -ldflags "-X main.version=0.1.0".
+var version = ""
+
+// buildVersion reports the release version, falling back to the module
+// version Go stamps from the Git checkout, and to "dev" when there is none.
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "dev"
+}
+
 func main() {
 	check := flag.Bool("check", false, "validate configuration and TLS without starting the node")
+	showVersion := flag.Bool("version", false, "print the Marzgo version and exit")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if *showVersion {
+		fmt.Println("marzgo", buildVersion())
+		return
 	}
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Error("load .env", "error", err)
@@ -166,7 +187,7 @@ func run(ctx context.Context, check bool) error {
 		return errors.New("XRAY_RESTART_ON_FAILURE_INTERVAL requires a nonnegative integer interval in seconds")
 	}
 	if check {
-		slog.Info("node preflight passed", "xray", inventory.GetVersion(), "inbounds", len(inventory.Inbounds))
+		slog.Info("node preflight passed", "marzgo", buildVersion(), "xray", inventory.GetVersion(), "inbounds", len(inventory.Inbounds))
 		return nil
 	}
 	if err := backend.Start(ctx); err != nil {
@@ -207,7 +228,7 @@ func run(ctx context.Context, check bool) error {
 	}
 	served := make(chan error, 1)
 	go func() { served <- rpc.Serve(listener) }()
-	slog.Info("node service running", "address", listener.Addr(), "xray", inventory.GetVersion())
+	slog.Info("node service running", "marzgo", buildVersion(), "address", listener.Addr(), "xray", inventory.GetVersion())
 	select {
 	case <-ctx.Done():
 	case err = <-served:
