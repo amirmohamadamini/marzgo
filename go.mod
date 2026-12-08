@@ -2,6 +2,8 @@ module marzgo
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/joho/godotenv v1.5.1
 	github.com/zeebo/xxh3 v1.2.0
