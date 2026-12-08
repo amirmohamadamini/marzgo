@@ -76,6 +76,15 @@ jobs:
           unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
           export XRAY_BIN="$RUNNER_TEMP/xray/xray"
           chmod +x "$XRAY_BIN"
+          # Xray 26.6.27 drops some client-side VLESS WS+TLS requests, so the
+          # fixtures' proxy client is a separate 26.11.9 binary. XRAY_BIN stays the server.
+          curl --fail --location --silent --show-error \
+            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
+            -o "$RUNNER_TEMP/xray-client.zip"
+          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
+            "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
+          export XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray"
           go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./integration
   compose-test:
     runs-on: ubuntu-latest
