@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement to Marzgo.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Marzgo must keep working with the unchanged Marzneshin panel, so changes that need a panel change are usually out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

@@ -1,5 +1,10 @@
 # Marzgo
 
+[![Checks](https://github.com/amirmohamadamini/marzgo/actions/workflows/checks.yml/badge.svg?branch=marzgo)](https://github.com/amirmohamadamini/marzgo/actions/workflows/checks.yml)
+[![Docker Pulls](https://img.shields.io/docker/pulls/amiramini/marzgo)](https://hub.docker.com/r/amiramini/marzgo)
+[![Docker Image Size](https://img.shields.io/docker/image-size/amiramini/marzgo?sort=semver)](https://hub.docker.com/r/amiramini/marzgo)
+[![Go version](https://img.shields.io/github/go-mod/go-version/amirmohamadamini/marzgo/marzgo)](go.mod)
+
 Marzgo is a Go node that connects the Marzneshin panel to Xray. The panel manages users, subscriptions and traffic limits. Marzgo applies those changes to Xray on the node. The node needs no Python.
 
 **New here? Follow the [step-by-step install guide](INSTALL.md).** It has short copy-paste steps for a new node or a migration, with Docker or without Docker.
@@ -93,3 +98,7 @@ To build the image yourself or use the `marzgoctl` helper from a Git checkout, f
 ## Xray configuration and subscriptions
 
 Marzgo supports tagged VLESS, VMess, Trojan and classic Shadowsocks inbounds. For transport details, config reloads, credential compatibility, logs, traffic accounting and direct execution, see the [operator reference](OPERATIONS.md#xray-configuration-and-subscriptions). Architecture and test results are in [the Go port notes](GO-REWRITE.md).
+
+## Contributing and support
+
+Bug reports and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and report security problems privately as described in [SECURITY.md](SECURITY.md). Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).

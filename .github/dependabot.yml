@@ -1,0 +1,18 @@
+# The Xray version is pinned by hand in the Dockerfile, CI and the install guide and must stay in sync,
+# so Docker base images are not updated here.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-dependencies:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]
