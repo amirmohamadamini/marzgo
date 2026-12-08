@@ -14,7 +14,7 @@ Marzgo ports Marznude at `27d2952` to Go. The default deployment runs the Go nod
 
 The panel and node proto files matched byte for byte at the start of this fork. Go tests check recorded discovery and credential vectors and verify that invalid snapshots leave prior state intact.
 
-The checked-in [config-save test](integration/config_test.go) exercises 3,000 users on three inbounds. Earlier Python runs observed the last user accessible after 5.63 seconds over plaintext and 5.31 seconds over TLS. The [standalone tests](integration/standalone_test.go) cover panel reconnect, database-backed discovery and live proxy requests over both transports.
+The checked-in [config-save test](test/integration/config_test.go) exercises 3,000 users on three inbounds. Earlier Python runs observed the last user accessible after 5.63 seconds over plaintext and 5.31 seconds over TLS. The [standalone tests](test/integration/standalone_test.go) cover panel reconnect, database-backed discovery and live proxy requests over both transports.
 
 For protocol parity, include the standard gRPC Health service, client-stream half-close, unknown-backend status, destructive stats reads across cancellation, and duplicate or unknown inbound tags. For credential parity, pin vectors for both XXH128 and PLAIN generation. A UUID built from the XXH128 digest must preserve its bytes, including the version and variant bits that UUID constructors sometimes overwrite.
 
@@ -26,7 +26,7 @@ Run the following from the repository root with the Go version specified in `go.
 
 ```sh
 go test ./...
-go test -bench=BenchmarkPlan -benchmem ./internal/reconcile
+go test -bench=BenchmarkPlan -benchmem ./internal/service/reconcile
 ```
 
 `reconcile.Plan` validates decoded user updates and full snapshots against the current inbound tags before membership changes begin. Cold snapshots apply independent users with up to eight workers. Each worker preserves the order of changes for one user. A rejected account leaves other users eligible to run. The benchmarks use 3,000 and 10,000 synthetic users with three memberships apiece. The reconciliation package applies those targets to a running backend.
@@ -36,7 +36,7 @@ go test -bench=BenchmarkPlan -benchmem ./internal/reconcile
 From this checkout, point `XRAY_BIN` at the Xray executable used on the target node. For the local workspace:
 
 ```sh
-XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./integration
+XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./test/integration
 ```
 
 The test starts its own loopback Xray process and HTTP origin. It populates 5,000 accounts on one inbound, checks the backend's account count, and exchanges traffic using existing Marznude credentials. It checks the exact mutations for an unchanged snapshot, rotation, revocation and reactivation. It also discards one successful add acknowledgement and exercises explicit retry. Each probe uses a fresh connection. Elapsed times begin with decoded targets in memory.
@@ -45,11 +45,11 @@ The incremental user stream skips a rejected update and continues with the next 
 
 The panel adapter schedules retries for uncertain operations and finishes accepted updates after cancellation. Before retrying an uncertain add, the reconciler removes the possibly installed account. This matters for Shadowsocks, whose validator permits duplicate adds for the same email. `TestShadowsocksLostAddReply` verifies one account after repair and zero after revocation against the real Xray process.
 
-The checked-in descriptor set at `internal/xray/wire/xray.prototxt` captures the Xray v1.8.13 wire subset. Run `go generate ./internal/xray/wire` to regenerate the bindings with the protobuf module version in `go.mod`. Check reproducibility with `git diff --exit-code -- internal/xray/wire`. The Dockerfile pins the Xray runtime separately.
+The checked-in descriptor set at `internal/gen/xraypb/xray.prototxt` captures the Xray v1.8.13 wire subset. Run `go generate ./internal/gen/xraypb` to regenerate the bindings with the protobuf module version in `go.mod`. Check reproducibility with `git diff --exit-code -- internal/gen/xraypb`. The Dockerfile pins the Xray runtime separately.
 
 On the local Xray 26.11.9 fixture, the medians of three runs were 0.777 s for the Go cold load and 1.93 ms for unchanged replay. The inherited Python service measured 1.976 s and 19.33 ms for the same 5,000 users, tags and seeds. Both timers excluded inventory assertions, panel transport and proxy probes. These are local wall times. Node CPU, backend CPU, RSS and panel-to-proxy latency need separate comparisons before deployment. The Docker image, CI live tests and the install guide now pin Xray 26.6.27. The live Xray tests pass on 26.6.27; these timings have not been re-measured on it. As a proxy *client* (HTTP inbound to a VLESS WS+TLS outbound), 26.6.27 dropped 75 of 300 local requests with `failed to read response > io: read/write on closed pipe`, while a 26.11.9 client dropped none of 400 and a 26.6.27 server served all 100 requests from a 26.11.9 client. `TestComposeImage` and the standalone panel tests therefore run their proxy client from `XRAY_CLIENT_BIN` (26.11.9 in CI) and keep the image's Xray or `XRAY_BIN` as the server. The standalone tests give the node `XRAY_BIN` through a wrapper, because the pinned legacy fixture starts its client from `XRAY_EXECUTABLE_PATH` and the node inherits that environment.
 
-With `XRAY_BIN` set, `go test -count=1 -v ./integration -run '^TestLargeLiveSnapshot$'` measures a cold snapshot of 10,000 users across three VLESS inbounds and checks the installed count on each inbound. The timing covers node-to-Xray reconciliation. Panel transport and subscription connections run in separate tests.
+With `XRAY_BIN` set, `go test -count=1 -v ./test/integration -run '^TestLargeLiveSnapshot$'` measures a cold snapshot of 10,000 users across three VLESS inbounds and checks the installed count on each inbound. The timing covers node-to-Xray reconciliation. Panel transport and subscription connections run in separate tests.
 
 ## Panel membership RPCs
 
@@ -64,10 +64,10 @@ PANEL_FIXTURES_DIR="$(realpath ../marzgo-legacy/integration)" \
 PANEL_ROOT="$(realpath ../marzneshin)" \
 PANEL_PYTHON="$(realpath -s ../panel-db-env/bin/python)" \
 XRAY_BIN="$(realpath ../xray)" \
-go test -count=1 -v ./integration -run '^TestPanelMembership$'
+go test -count=1 -v ./test/integration -run '^TestPanelMembership$'
 ```
 
-To regenerate the panel bindings from the unchanged proto, install the plugin versions recorded at the top of the generated files and run `go generate ./internal/panel`.
+To regenerate the panel bindings from the unchanged proto, install the plugin versions recorded at the top of the generated files and run `go generate ./internal/gen/panelpb`.
 
 The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib monitors. The latter omits ALPN, so the Go server accepts authenticated HTTP/2 connections with either negotiated h2 or no advertised protocol. The tests reject untrusted or missing client certificates.
 
@@ -100,24 +100,24 @@ An empty restart reloads the current file from disk. A nonempty panel edit check
 
 Config reads show the source currently on disk. After an external edit, fetch the file again before saving a correction from the panel. Xray resolves relative certificate and log paths from the node process’s working directory. Go’s `DEBUG` setting controls logging verbosity.
 
-With `XRAY_BIN` set, `go test -race -count=1 -v ./integration -run '^TestStandaloneInventoryAndRecovery$'` exercises changes to live tags, ports and VLESS flow. The fixture forces a candidate replay failure, verifies proxy access on the restored generation, then commits a replacement. It inspects the Vision flow installed inside Xray, disconnects the only panel client and kills the child. Fresh connections on both retained memberships must succeed after automatic recovery.
+With `XRAY_BIN` set, `go test -race -count=1 -v ./test/integration -run '^TestStandaloneInventoryAndRecovery$'` exercises changes to live tags, ports and VLESS flow. The fixture forces a candidate replay failure, verifies proxy access on the restored generation, then commits a replacement. It inspects the Vision flow installed inside Xray, disconnects the only panel client and kills the child. Fresh connections on both retained memberships must succeed after automatic recovery.
 
 A rejected save can cause the unchanged panel to label the node unhealthy even while the old config is serving traffic. The TLS monitor periodically resyncs. The plaintext monitor waits for a channel-state change. A successful corrected save triggers discovery and synchronization through the existing connection.
 
-With the panel and Xray fixture variables set as above, repeat this gate with `go test -count=1 -v ./integration -run '^TestPanelConfigEdit$'`. It creates 3,000 SQLite users on three inbounds. An invalid outbound tests preflight rejection. An occupied metrics address passes preflight but fails at startup, exercising rollback. The fixture checks all three membership counts, the final snapshot user's traffic, drained traffic totals and recovery of the panel's healthy status after a corrected edit.
+With the panel and Xray fixture variables set as above, repeat this gate with `go test -count=1 -v ./test/integration -run '^TestPanelConfigEdit$'`. It creates 3,000 SQLite users on three inbounds. An invalid outbound tests preflight rejection. An occupied metrics address passes preflight but fails at startup, exercising rollback. The fixture checks all three membership counts, the final snapshot user's traffic, drained traffic totals and recovery of the panel's healthy status after a corrected edit.
 
 
 ## Standalone Go deployment
 
 The standard gRPC health service reports Xray availability, including while automatic recovery is disabled. TLS requires the trusted panel certificate. Startup loads or generates the server keypair. Compose enables automatic recovery when Xray exits, with user replay from memory. A full node restart requires the panel to restore its users. [Install a new node](README.md#install-a-new-node)
 
-Test the recorded discovery vectors with `go test -count=1 ./internal/discovery`. Run `TestStandaloneNode` from `./integration` with the panel and Xray fixture variables above to exercise the real executable.
+Test the recorded discovery vectors with `go test -count=1 ./internal/service/discovery`. Run `TestStandaloneNode` from `./test/integration` with the panel and Xray fixture variables above to exercise the real executable.
 
 ### Live subscriptions
 
 Discovery normalizes TCP/raw to `tcp`. An omitted WS host or path is JSON null, an explicit empty string stays empty, and ordinary TLS reports `tls: "tls"` with `sni: []`. Configured WS hosts become whole hostnames in the panel’s random-choice logic. REALITY exposes its public key, SNI and first short ID. Client registration uses the matching flow. [Xray configuration](README.md#xray-configuration-and-subscriptions)
 
-Run `go test -race -count=1 -v ./integration -run '^TestStandaloneTransports$'` with the panel and Xray fixture variables above. Both unmodified panel monitors discover VLESS TCP+TLS, WS, WS+TLS, VMess, Trojan, Shadowsocks and VLESS REALITY/Vision. The fixture checks the saved service and host associations and uses subscriptions from the panel to request a unique path from a local HTTP origin. The REALITY target, TLS certificates and proxy clients run locally. Correct credentials must work, and an unregistered user or mismatched TLS server name must fail.
+Run `go test -race -count=1 -v ./test/integration -run '^TestStandaloneTransports$'` with the panel and Xray fixture variables above. Both unmodified panel monitors discover VLESS TCP+TLS, WS, WS+TLS, VMess, Trojan, Shadowsocks and VLESS REALITY/Vision. The fixture checks the saved service and host associations and uses subscriptions from the panel to request a unique path from a local HTTP origin. The REALITY target, TLS certificates and proxy clients run locally. Correct credentials must work, and an unregistered user or mismatched TLS server name must fail.
 
 ## Panel backend logs
 
@@ -125,4 +125,4 @@ Run `go test -race -count=1 -v ./integration -run '^TestStandaloneTransports$'` 
 
 The Go node retains at most 100 pending live records per viewer. If a viewer falls behind, it misses new records until its queue has room. Lines longer than 65,536 bytes before the newline are discarded so a single line cannot consume unbounded memory. An unknown backend returns `NOT_FOUND`.
 
-With the fixture variables above, run `go test -count=1 -v ./integration -run '^TestStandaloneNode$'`. Both panel clients read a retained startup banner and authenticated access log, receive matching live output, close a viewer, follow a backend restart, and verify fresh proxy access. The same fixture checks recovery after restarting the entire Go node.
+With the fixture variables above, run `go test -count=1 -v ./test/integration -run '^TestStandaloneNode$'`. Both panel clients read a retained startup banner and authenticated access log, receive matching live output, close a viewer, follow a backend restart, and verify fresh proxy access. The same fixture checks recovery after restarting the entire Go node.

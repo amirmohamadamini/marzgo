@@ -1,4 +1,4 @@
 .PHONY: proto
 
 proto:
-	go generate ./internal/panel ./internal/xray/wire
+	go generate ./internal/gen/panelpb ./internal/gen/xraypb

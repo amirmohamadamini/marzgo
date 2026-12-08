@@ -10,6 +10,8 @@ Thanks for helping. Marzgo is a Go port of the Marznode node, and the existing M
 
 ## Development
 
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the package layout and which layer a change belongs in.
+
 Use the Go toolchain version from `go.mod`. From the repository root:
 
 ```sh
@@ -17,7 +19,7 @@ go vet ./...
 go test -race ./...
 ```
 
-Both must pass before a pull request is merged. The live tests in `integration` also need `XRAY_BIN` and a Marzneshin checkout. [AGENTS.md](AGENTS.md#run-checks) lists the variables, and [.github/workflows/checks.yml](.github/workflows/checks.yml) shows the pinned Xray download that CI uses.
+Both must pass before a pull request is merged. The live tests in `test/integration` also need `XRAY_BIN` and a Marzneshin checkout. [AGENTS.md](AGENTS.md#run-checks) lists the variables, and [.github/workflows/checks.yml](.github/workflows/checks.yml) shows the pinned Xray download that CI uses.
 
 ## Pull requests
 

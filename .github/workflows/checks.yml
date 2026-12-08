@@ -21,7 +21,7 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
-      - run: go generate ./internal/xray/wire && git diff --exit-code -- internal/xray/wire
+      - run: go generate ./internal/gen/xraypb && git diff --exit-code -- internal/gen/xraypb
   panel-test:
     runs-on: ubuntu-latest
     # The live tests run serially within a package; split the slowest ones across runners.
@@ -85,7 +85,7 @@ jobs:
             "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
           export XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray"
-          go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./integration
+          go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./test/integration
   compose-test:
     runs-on: ubuntu-latest
     steps:
@@ -138,7 +138,7 @@ jobs:
             "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
           XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray" \
-            go test -count=1 -v ./integration -run '^TestComposeImage$'
+            go test -count=1 -v ./test/integration -run '^TestComposeImage$'
           handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
             -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
             -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)
