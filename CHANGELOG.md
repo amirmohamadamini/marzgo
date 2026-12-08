@@ -6,6 +6,10 @@ To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y
 
 ## [Unreleased]
 
+### Changed
+
+- Source layout reorganized into layers (`internal/domain`, `service`, `transport`, `adapter`, `gen`, `app`) with live tests under `test/integration`. No behavior or wire changes; build with `go build ./cmd/marzgo` as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ### Fixed
 
 - User changes made after the panel reconnects, such as re-enabling a user after a usage reset, reach Xray again. The node accepts the plaintext panel's keepalive pings instead of disconnecting it, and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
