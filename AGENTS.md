@@ -1,6 +1,6 @@
 # Working on Marzgo
 
-Marzgo ports the Marznude node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for compatibility traps, integration fixtures and benchmark scope. Marzgo is a Go service with Xray as its only backend. The historical node checkout retains the Python reference and rollback image definition.
+Marzgo ports the Marznode node to Go while the existing Marzneshin panel stays unchanged. Read [GO-REWRITE.md](GO-REWRITE.md) for compatibility traps, integration fixtures and benchmark scope. Marzgo is a Go service with Xray as its only backend. The historical node checkout retains the Python reference and rollback image definition.
 
 ## Code map
 

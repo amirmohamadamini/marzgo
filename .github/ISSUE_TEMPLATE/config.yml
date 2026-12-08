@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Install guide
+    url: https://github.com/amirmohamadamini/marzgo/blob/marzgo/INSTALL.md
+    about: Step-by-step install and migration instructions. Many setup questions are answered here.
+  - name: Operations guide
+    url: https://github.com/amirmohamadamini/marzgo/blob/marzgo/OPERATIONS.md
+    about: Running, monitoring and troubleshooting a node.

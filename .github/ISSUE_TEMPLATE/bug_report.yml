@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in Marzgo does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please remove user IDs, keys, certificates, IP addresses and other secrets from logs and configs before you paste them.
+        For a security problem, do not open an issue. Follow [SECURITY.md](https://github.com/amirmohamadamini/marzgo/blob/marzgo/SECURITY.md) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the node with ...
+        2. In the panel, ...
+        3. ...
+  - type: input
+    id: marzgo-version
+    attributes:
+      label: Marzgo version or image tag
+      placeholder: e.g. amiramini/marzgo:0.1.0 or commit abc1234
+    validations:
+      required: true
+  - type: input
+    id: xray-version
+    attributes:
+      label: Xray version
+      description: Output of `xray version`, or "bundled" if you use the Docker image.
+  - type: input
+    id: panel-version
+    attributes:
+      label: Marzneshin panel version
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run Marzgo?
+      options:
+        - Docker (published image)
+        - Docker (built from source)
+        - Binary without Docker
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Panel connection
+      options:
+        - Mutual TLS (default)
+        - Plaintext
+        - Not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `docker compose logs --tail=200 marznode` or the equivalent. Remove secrets first.
+      render: text
