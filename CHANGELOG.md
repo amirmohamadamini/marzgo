@@ -4,6 +4,13 @@ Marzgo follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor
 
 To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y.Z` tag on that commit. CI tests the tag, publishes the `X.Y.Z` and `X.Y` Docker images, and creates the GitHub release with Linux binaries and the notes from this file.
 
+## [0.1.2] - 2026-12-08
+
+This patch rebuilds Marzgo with Go 1.26.12 to pick up the Go security fixes released on 2026-12-08. Marzgo's own code is unchanged.
+
+- Builds the Docker image and release binaries with Go 1.26.12. Earlier releases could be built with an older 1.26 patch release. The Go fixes are mostly in `net/http`, proxies and multipart forms, which Marzgo barely uses since the panel connects over gRPC; the `encoding/json` fix covers JSON that Marzgo reads from the panel and Xray.
+- Pins the exact Go patch release in `go.mod` (`toolchain`) and the Dockerfile builder image, so CI, release binaries and Docker builds all use the same compiler.
+
 ## [0.1.1] - 2026-12-08
 
 This patch fixes user synchronization after a panel reconnect and reorganizes the source tree.
@@ -32,5 +39,6 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - `marzgo -version` prints the release, and the startup log reports it.
 - Install, migration and rollback guides in [INSTALL.md](INSTALL.md), [README.md](README.md) and [OPERATIONS.md](OPERATIONS.md).
 
+[0.1.2]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.0

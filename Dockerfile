@@ -1,5 +1,5 @@
 # Cross-compile natively; only the final stage runs under emulation for other platforms.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS builder
 ARG TARGETOS TARGETARCH
 # Release version reported by `marzgo -version` and the startup log.
 ARG VERSION=dev
