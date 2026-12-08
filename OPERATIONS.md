@@ -8,7 +8,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 
 | Setting | Compose default | When to change it |
 | --- | --- | --- |
-| `MARZGO_IMAGE` | `docker.io/amiramini/marzgo:latest` | Pin a release, for example `amiramini/marzgo:sha-1a2b3c4` or a `1.2.3` version tag. |
+| `MARZGO_IMAGE` | `docker.io/amiramini/marzgo:latest` | Pin a release, for example `amiramini/marzgo:0.1.0` or `amiramini/marzgo:sha-1a2b3c4`. |
 | `MARZGO_DATA_DIR` | `/var/lib/marznode` | Use a different host data directory. |
 | `SERVICE_ADDRESS`, `SERVICE_PORT` | `0.0.0.0`, `53042` | Choose the management bind address and port. Set the panel entry to the reachable address and port. |
 | `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |
@@ -16,7 +16,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 | `SSL_CERT_FILE`, `SSL_KEY_FILE`, `SSL_CLIENT_CERT_FILE` | `server.cert`, `server.key`, `client.pem` under `/var/lib/marznode` | Use a different path inside the container or preserve an existing certificate mount. |
 | `XRAY_API_ADDRESS` | Obsolete | Marzgo generates an owner-only directory for the internal Xray Unix socket. Existing loopback addresses in the source are replaced in memory. Remove this environment setting when upgrading. |
 
-CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKERHUB_TOKEN` repository secret holding a Docker Hub access token with write access.
+CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`, and creates a GitHub release with static Linux amd64 and arm64 binaries, a `SHA256SUMS` file and that version's notes from [CHANGELOG.md](CHANGELOG.md). Run `marzgo -version` (or `docker run --rm amiramini/marzgo:<tag> -version`) to see which release a binary is; the startup log reports it too. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKERHUB_TOKEN` repository secret holding a Docker Hub access token with write access.
 
 The [Compose file](compose.yml) sets the Xray executable, asset and source paths under `environment`. Use a Compose override to change those container paths or add mounts. Keep the source in a writable mounted directory if operators will save edits from the panel.
 
