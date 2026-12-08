@@ -4,16 +4,6 @@ Marzgo follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor
 
 To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y.Z` tag on that commit. CI tests the tag, publishes the `X.Y.Z` and `X.Y` Docker images, and creates the GitHub release with Linux binaries and the notes from this file.
 
-## [Unreleased]
-
-### Changed
-
-- Source layout reorganized into layers (`internal/domain`, `service`, `transport`, `adapter`, `gen`, `app`) with live tests under `test/integration`. No behavior or wire changes; build with `go build ./cmd/marzgo` as before. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-### Fixed
-
-- User changes made after the panel reconnects, such as re-enabling a user after a usage reset, reach Xray again. The node accepts the plaintext panel's keepalive pings instead of disconnecting it, and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
-
 ## [0.1.0] - 2026-12-08
 
 First official release of Marzgo, a Go port of the Marznode node that runs one managed Xray process for an unchanged Marzneshin panel.
@@ -27,6 +17,8 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - Applies panel config saves with preflight, bounded user replay and rollback inside the panel's five-second deadline.
 - Recovers from Xray crashes and node restarts, and reloads changed TLS material without dropping connections when files are unchanged.
 - Keeps the Xray management API on a private Unix socket, separate from the panel listener.
+- Keeps user changes flowing after the panel reconnects: accepts the plaintext panel's keepalive pings and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+- Source is organized in layers (`internal/domain`, `service`, `transport`, `adapter`, `gen`, `app`) with live tests under `test/integration`; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Distribution
 
