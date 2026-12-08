@@ -33,6 +33,7 @@ type Server struct {
 	pending          *wire.UsersStats // protected by usageGate through the response write
 	cancel           context.CancelFunc
 	retries          sync.WaitGroup
+	session          *session
 }
 
 type Backend interface {
@@ -83,6 +84,7 @@ func New(backend Backend) (*Server, error) {
 		usageGate:        make(chan struct{}, 1),
 		backendRestarted: make(chan struct{}, 1),
 		cancel:           cancel,
+		session:          newSession(),
 	}
 	s.retries.Go(func() {
 		s.users.RunRetries(ctx)
@@ -112,6 +114,8 @@ func target(data *wire.UserData) reconcile.Target {
 
 func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
 	ctx := stream.Context()
+	s.session.openStream()
+	defer s.session.closeStream()
 	for {
 		data, err := stream.Recv()
 		if err == io.EOF {
@@ -140,6 +144,7 @@ func (s *Server) SyncUsers(stream wire.MarzService_SyncUsersServer) error {
 }
 
 func (s *Server) RepopulateUsers(ctx context.Context, data *wire.UsersData) (*wire.Empty, error) {
+	s.session.resync()
 	users := make([]reconcile.Target, len(data.GetUsersData()))
 	for i, user := range data.GetUsersData() {
 		users[i] = target(user)

@@ -227,7 +227,7 @@ func run(ctx context.Context, check bool) error {
 		slog.Warn("Unauthenticated plaintext panel listener is bound outside loopback", "address", listener.Addr())
 	}
 	served := make(chan error, 1)
-	go func() { served <- rpc.Serve(listener) }()
+	go func() { served <- rpc.Serve(srv.Listener(listener)) }()
 	slog.Info("node service running", "marzgo", buildVersion(), "address", listener.Addr(), "xray", inventory.GetVersion())
 	select {
 	case <-ctx.Done():

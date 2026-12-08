@@ -71,6 +71,11 @@ To regenerate the panel bindings from the unchanged proto, install the plugin ve
 
 The integration test runs the panel’s plaintext grpcio and mutual-TLS grpclib monitors. The latter omits ALPN, so the Go server accepts authenticated HTTP/2 connections with either negotiated h2 or no advertised protocol. The tests reject untrusted or missing client certificates.
 
+Both panel monitors lose user updates when their `SyncUsers` stream dies while the monitor still believes it is synced. Two cases were reproduced against the Go node with the monitors' code from Marzneshin `master` (grpcio 1.86, grpclib) and a TCP proxy that cuts the connection:
+
+- grpcio sends HTTP/2 keepalive pings every eight seconds, even without calls. grpc-go's default enforcement policy (five-minute minimum, no pings without streams) answered with a `too_many_pings` GOAWAY after about 25 idle seconds. The node now permits pings every five seconds, with or without streams.
+- grpclib's monitor reconnects silently when an outage ends between its ten-second checks. Writes to the old stream raise nothing and never arrive, and the stream opens on the node only with its next update. The node treats a `SyncUsers` stream that ended, followed by 20 seconds of usage polls without `RepopulateUsers`, as stale. It then closes panel connections and refuses them for 13 seconds, so the monitor's next two-second connect fails and it resyncs. `TestStalePanelStreamForcesResync` covers this state machine.
+
 ## Traffic accounting
 
 `FetchUsersStats` reads Xray's per-user counters once with reset enabled and sums them by numeric user ID. Static accounts with nonnumeric identifiers, malformed rows and totals outside the panel's numeric range are skipped with a count-only diagnostic. Marzgo retains valid usage when another row is malformed.
