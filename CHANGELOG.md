@@ -4,6 +4,12 @@ Marzgo follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor
 
 To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y.Z` tag on that commit. CI tests the tag, publishes the `X.Y.Z` and `X.Y` Docker images, and creates the GitHub release with Linux binaries and the notes from this file.
 
+## [Unreleased]
+
+### Fixed
+
+- User changes made after the panel reconnects, such as re-enabling a user after a usage reset, reach Xray again. The node accepts the plaintext panel's keepalive pings instead of disconnecting it, and forces a mutual-TLS panel that reconnected without resyncing to send a full user snapshot. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+
 ## [0.1.0] - 2026-12-08
 
 First official release of Marzgo, a Go port of the Marznode node that runs one managed Xray process for an unchanged Marzneshin panel.

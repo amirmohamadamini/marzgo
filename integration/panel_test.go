@@ -64,7 +64,7 @@ func startPanelRPC(t *testing.T, srv *panel.Server, transport, dir string) (*net
 		t.Fatal(err)
 	}
 	rpc := srv.GRPCServer(opts...)
-	go rpc.Serve(listener)
+	go rpc.Serve(srv.Listener(listener))
 	return listener.Addr().(*net.TCPAddr), rpc.Stop
 }
 

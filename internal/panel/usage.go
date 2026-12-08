@@ -15,7 +15,7 @@ import (
 // GRPCServer registers the inherited service and observes the transport result
 // of unary responses. Its caller owns Serve and Stop.
 func (s *Server) GRPCServer(opts ...grpc.ServerOption) *grpc.Server {
-	rpc := grpc.NewServer(append([]grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.StatsHandler(usageTransport{s})}, opts...)...)
+	rpc := grpc.NewServer(append([]grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.StatsHandler(usageTransport{s})}, append(keepaliveOptions, opts...)...)...)
 	wire.RegisterMarzServiceServer(rpc, s)
 	return rpc
 }
@@ -62,6 +62,11 @@ func (s *Server) FetchUsersStats(ctx context.Context, _ *wire.Empty) (*wire.User
 	poll, _ := ctx.Value(usagePollKey{}).(*usagePoll)
 	if poll == nil {
 		return nil, status.Error(codes.Internal, "missing panel usage transport handler")
+	}
+	if !s.session.poll() {
+		// The panel's SyncUsers stream is stale. Refuse it before reading
+		// counters, so the batch stays in Xray until the panel resyncs.
+		return nil, status.Error(codes.Unavailable, "panel user stream is stale; reconnect and resync")
 	}
 	select {
 	case <-ctx.Done():
