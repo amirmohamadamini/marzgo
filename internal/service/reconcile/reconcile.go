@@ -31,6 +31,10 @@ type membership struct {
 	uncertain bool
 }
 
+func (m membership) matches(want domain.User) bool {
+	return !m.uncertain && m.user.Username == want.Username && m.user.Key == want.Key && slices.Contains(want.Tags, m.tag)
+}
+
 type userState struct {
 	want    domain.User
 	members []membership
@@ -186,7 +190,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 				// previously confirmed subset before attempting rejected additions.
 				var installed []string
 				for _, member := range state.members {
-					if !member.uncertain && member.user.Username == want.Username && member.user.Key == want.Key && slices.Contains(want.Tags, member.tag) {
+					if member.matches(want) {
 						installed = append(installed, member.tag)
 					}
 				}
@@ -406,7 +410,7 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 	// accepts duplicate adds for an email, then removes only one at a time.
 	for i := 0; i < len(state.members); {
 		m := state.members[i]
-		if !m.uncertain && m.user.Username == want.Username && m.user.Key == want.Key && slices.Contains(want.Tags, m.tag) {
+		if m.matches(want) {
 			i++
 			continue
 		}
