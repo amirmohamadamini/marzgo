@@ -62,8 +62,7 @@ func BenchmarkPlan(b *testing.B) {
 				users[i] = domain.User{ID: uint32(i), Username: "user" + id, Key: "key" + id, Tags: tags}
 			}
 			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				if targets, err := Plan(users, known); err != nil || len(targets) != count {
 					b.Fatal("failed to plan complete snapshot", err)
 				}
