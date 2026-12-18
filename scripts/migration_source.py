@@ -28,15 +28,18 @@ def _source(info):
             or mounts[0]["Destination"] != "/var/lib/marznode"):
         raise ValueError("Expected a single bind mount at /var/lib/marznode")
     data = mounts[0]["Source"]
-    if not data.startswith("/") or not data.strip("/") or ".." in data.split("/"):
+    if not data.startswith("/") or not posixpath.normpath(data).strip("/") or ".." in data.split("/"):
         raise ValueError("Invalid host data directory")
 
     policy = host["RestartPolicy"]
     restart = policy["Name"] or "no"
     if restart not in ("no", "always", "unless-stopped", "on-failure"):
         raise ValueError("Unsupported Docker restart policy")
-    if restart == "on-failure" and policy.get("MaximumRetryCount"):
-        restart += ":" + str(policy["MaximumRetryCount"])
+    retries = policy.get("MaximumRetryCount", 0)
+    if type(retries) is not int or retries < 0 or (retries and restart != "on-failure"):
+        raise ValueError("Invalid Docker restart retry count")
+    if retries:
+        restart += f":{retries}"
 
     env = {}
     for item in config["Env"]:
@@ -44,6 +47,7 @@ def _source(info):
         if not separator or name in env:
             raise ValueError("Missing or duplicate environment assignment")
         env[name] = value
+
     # Python decouple defaults differ from the Go Compose restart settings.
     def flag(name, default="false"):
         value = env.get(name, default).lower()
@@ -67,8 +71,9 @@ def _source(info):
     flow = env.get("XRAY_VLESS_REALITY_FLOW", "xtls-rprx-vision")
     if not re.fullmatch(r"[a-zA-Z0-9_.:%-]+", address) or not 1 <= port <= 65535:
         raise ValueError("Invalid SERVICE_ADDRESS or SERVICE_PORT")
-    if interval < 0:
-        raise ValueError("Negative XRAY_RESTART_ON_FAILURE_INTERVAL")
+    # Go converts seconds to a signed 64-bit time.Duration in nanoseconds.
+    if not 0 <= interval <= (2**63 - 1) // 10**9:
+        raise ValueError("Invalid XRAY_RESTART_ON_FAILURE_INTERVAL")
     if algorithm not in ("plain", "xxh128"):
         raise ValueError("Unsupported AUTH_GENERATION_ALGORITHM")
     if not re.fullmatch(r"[a-zA-Z0-9_.-]*", flow):
@@ -80,7 +85,8 @@ def _source(info):
     def path(name, default=""):
         value = env.get(name, default)
         absolute = posixpath.join(config.get("WorkingDir") or "/", value)
-        if not value or not absolute.startswith("/") or ".." in absolute.split("/"):
+        if (not value or posixpath.basename(value) in ("", ".", "..")
+                or not absolute.startswith("/") or ".." in absolute.split("/")):
             raise ValueError(f"Missing or unsupported {name}")
         return posixpath.normpath(absolute)
 

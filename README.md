@@ -55,43 +55,18 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 **Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
 
-For a standard Docker node, run `sudo scripts/migrate OLD_CONTAINER` from a fresh checkout. Read the [interactive migration guide](docs/migration.md#interactive-migration) for prerequisites and rollback.
-
-For manual steps, follow [Migrate from the Python Marznode](INSTALL.md#b-docker-migrate-from-python-marznode) for the full procedure.
-
-1. **Record and back up.** Back up the panel database and record the node's port, connection backend, exact inbound tags and their host and service assignments. On the node, record the old container's name, restart policy, mounts and environment, then save its image, data and server keypair.
-2. **Stage a separate data directory**, such as `/var/lib/marzgo`, with `xray_config.json`, `client.pem` and the old `server.cert` and `server.key`, owned by UID `10001`.
-3. **Match the old settings** in `/opt/marzgo/.env`: `MARZGO_DATA_DIR`, `SERVICE_ADDRESS`, `SERVICE_PORT`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom `XRAY_VLESS_REALITY_FLOW`. A node on port `5566` must keep `5566`. A localhost plaintext node must keep its loopback bind and `INSECURE=true`.
-4. **Check while the old node still serves**, then compare the exact tags in the staged config with your record. The inbound count cannot catch a renamed tag.
+For a standard Docker node, use a fresh checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Docker Compose v2 are required. Back up the panel database, record the exact tags and associations, and pause config edits, certificate renewal and deployment automation. Replace `OLD_CONTAINER` with the running Python container name.
 
 ```sh
-cd /opt/marzgo
-docker compose pull
-docker compose run --rm --no-deps marznode -check
+git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-migration
+cd marzgo-migration
+docker ps
+sudo scripts/migrate OLD_CONTAINER
 ```
 
-5. **Switch.** Pause any automation that starts the old node. In the shell where `old_container` and `old_restart` are set from step 1:
+The script checks the staged node. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
 
-```sh
-docker update --restart=no "$old_container" &&
-  docker stop "$old_container" &&
-  docker compose up -d
-docker compose logs --tail=50 marznode
-```
-
-6. **Verify with real users.** Wait for the same panel entry to reconnect. Check the original tags, hosts and services, open a fresh connection with an existing subscription on every transport in use, and confirm a newly assigned test user connects and its traffic increases. If a new or reset user fails, save the username, tag, time and logs **before** restarting anything, because a restart sends a full user snapshot that can hide the failure.
-
-### Roll back
-
-From `/opt/marzgo`, in the same shell:
-
-```sh
-docker compose rm --stop --force marznode &&
-  docker start "$old_container" &&
-  docker update --restart="$old_restart" "$old_container"
-```
-
-Verify panel health, inventory and a fresh client connection. If discovery already removed host or service assignments, restore them from the panel backup. For a missing old container, see [rollback options](OPERATIONS.md#rollback).
+For rollback, run `sudo scripts/migrate --rollback` from the checkout. Keep the private backup and original container until verification is complete. See the [interactive migration guide](docs/migration.md#interactive-migration) for supported configurations and the [manual migration guide](INSTALL.md#b-docker-migrate-from-python-marznode) for custom deployments.
 
 ## Run from a source checkout
 

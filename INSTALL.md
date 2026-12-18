@@ -119,7 +119,7 @@ docker compose up -d && sleep 15 && docker compose logs --tail=50 marznode
 
 ## B. Docker: migrate from Python Marznode
 
-For a standard host-network Docker deployment, the [checkout migration guide](docs/migration.md#interactive-migration) also provides an interactive migration script.
+For a standard host-network Docker deployment, use the [interactive checkout migration guide](docs/migration.md#interactive-migration). It covers prerequisites, backups and the commands `sudo scripts/migrate OLD_CONTAINER` and `sudo scripts/migrate --rollback`. The manual steps below remain available for custom deployments.
 
 This replaces a running `dawsh/marznode` container and keeps the same panel entry, port and tags. Stopping the old node drops active connections, so pick a quiet time. The old container stays on the server for rollback. **Keep this shell open until the end**, because later steps use the variables set here.
 

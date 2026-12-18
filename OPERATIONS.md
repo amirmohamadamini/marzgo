@@ -28,6 +28,10 @@ The management gRPC server accepts incoming messages up to 256 MiB. A plaintext 
 
 ## Migrate an existing Python node
 
+For a standard Docker deployment, follow the [interactive checkout guide](docs/migration.md#interactive-migration). Run `sudo scripts/migrate OLD_CONTAINER` from a fresh checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Compose v2 are required. The script expects a running host-network `dawsh/marznode` with one bind mount at `/var/lib/marznode`, Xray only and strict JSON. Both destination paths must be fresh. Back up the panel database, record tags and pause config edits and deployment automation before starting. Keep the private backup and original container until verification is complete.
+
+### Manual migration
+
 Use a maintenance window. The cutover ends active proxy connections, and the panel needs to reconnect and send a full user snapshot. The procedure below keeps the original Python container and deployment files available for [rollback](#rollback). If you run Python directly, back up its effective configuration and credentials and use its process supervisor for the old node’s stop and start steps.
 
 ### 1. Record the live configuration and make backups

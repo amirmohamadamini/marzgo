@@ -4,19 +4,26 @@ This example replaces a Python service named `marznode`, running `dawsh/marznode
 
 ## Interactive migration
 
-For a running standard host-network `dawsh/marznode` container with `/var/lib/marznode` bind-mounted, run from the checkout on the Linux node host. Python 3.8+, Docker and Docker Compose v2 are required. Use a checkout outside `/opt/marzgo`. The script expects one bind mount, Xray only, standard JSON and settings visible in Docker’s environment. Use the manual steps for additional mounts, internal dotenv overrides or remapped container UIDs.
+For a running standard host-network `dawsh/marznode` container with `/var/lib/marznode` bind-mounted, run from the checkout on the Linux node host. Python 3.8+, Docker and Docker Compose v2 are required. Use a checkout outside `/opt/marzgo`. The script expects one bind mount, Xray only, strict JSON and settings visible in Docker’s environment. Use the manual steps for additional mounts, internal dotenv overrides or remapped container UIDs.
 
-Back up the panel database, record the exact tags and associations, and pause config edits and deployment automation. Run `docker ps` and replace `OLD_CONTAINER` with the Python container name.
+Back up the panel database, record the exact tags and associations, and pause config edits and deployment automation. Clone the checkout outside the destination if needed, then run `docker ps` and replace `OLD_CONTAINER` with the Python container name.
 
 ```sh
+git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-migration
+cd marzgo-migration
+docker ps
 sudo scripts/migrate OLD_CONTAINER
 ```
 
-The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It runs preflight while the Python node is serving. Check the displayed inbound tags against the panel, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. The script attempts rollback if startup fails or it detects an exit or restart at the 15-second check. After switching, verify panel health, tag associations and fresh proxy connections. To roll back manually from the checkout, run
+The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It runs preflight while the Python node is serving. Check the displayed inbound tags and settings against your records, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. Before stopping Python, the script rechecks the image, container settings, Xray config and management files. Keep edits and certificate renewal paused throughout the switch.
+
+The script attempts rollback if startup fails, the container exits or restarts, or the management port is unreachable at the 15-second check. After switching, verify panel health, tag associations and fresh proxy connections for existing and newly assigned users. The startup check cannot verify panel health. Retain the backup and original container through verification. To roll back manually from the checkout, run
 
 ```sh
 sudo scripts/migrate --rollback
 ```
+
+If the switch is interrupted after the rollback command appears, check which container is running and use the same rollback command to restore Python. If rollback fails, keep `/opt/marzgo/rollback.json`, correct the reported problem and retry. A completed rollback keeps the staged directories. Inspect them before planning another migration. Protect the backup because it contains Docker environment settings and may contain private keys.
 
 The manual procedure below remains available for custom deployments or when you need to perform each step yourself.
 
