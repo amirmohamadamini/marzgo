@@ -2,6 +2,24 @@
 
 This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections. This guide uses a Git checkout and the `marzgoctl` helper. For the default setup using the published Docker image, follow the [Docker migration guide](../INSTALL.md#b-docker-migrate-from-python-marznode).
 
+## Interactive migration
+
+For a running standard host-network `dawsh/marznode` container with `/var/lib/marznode` bind-mounted, run from the checkout on the Linux node host. Python 3.8+, Docker and Docker Compose v2 are required. Use a checkout outside `/opt/marzgo`. The script expects one bind mount, Xray only, standard JSON and settings visible in Docker’s environment. Use the manual steps for additional mounts, internal dotenv overrides or remapped container UIDs.
+
+Back up the panel database, record the exact tags and associations, and pause config edits and deployment automation. Run `docker ps` and replace `OLD_CONTAINER` with the Python container name.
+
+```sh
+sudo scripts/migrate OLD_CONTAINER
+```
+
+The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It runs preflight while the Python node is serving. Check the displayed inbound tags against the panel, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. The script attempts rollback if startup fails or it detects an exit or restart at the 15-second check. After switching, verify panel health, tag associations and fresh proxy connections. To roll back manually from the checkout, run
+
+```sh
+sudo scripts/migrate --rollback
+```
+
+The manual procedure below remains available for custom deployments or when you need to perform each step yourself.
+
 ## Upgrade an existing Marzgo container
 
 Marzgo now ships as the published image `amiramini/marzgo` on Docker Hub instead of being built on the node. Pull the current checkout first so its Compose file names that image; `marzgoctl check` then pulls it. The image runs as UID and GID `10001`. If your existing image ran as root, back up the mounted data, pause edits and stop the old service before changing ownership. Run these commands from the existing checkout with its usual Compose options. Substitute your effective `MARZGO_DATA_DIR` when it differs from the default. With UID remapping, use the host IDs mapped to container UID and GID `10001`.

@@ -55,7 +55,9 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 **Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
 
-Follow [Migrate from the Python Marznode](INSTALL.md#b-docker-migrate-from-python-marznode) for the full procedure.
+For a standard Docker node, run `sudo scripts/migrate OLD_CONTAINER` from a fresh checkout. Read the [interactive migration guide](docs/migration.md#interactive-migration) for prerequisites and rollback.
+
+For manual steps, follow [Migrate from the Python Marznode](INSTALL.md#b-docker-migrate-from-python-marznode) for the full procedure.
 
 1. **Record and back up.** Back up the panel database and record the node's port, connection backend, exact inbound tags and their host and service assignments. On the node, record the old container's name, restart policy, mounts and environment, then save its image, data and server keypair.
 2. **Stage a separate data directory**, such as `/var/lib/marzgo`, with `xray_config.json`, `client.pem` and the old `server.cert` and `server.key`, owned by UID `10001`.

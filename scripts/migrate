@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Move a running Python Marznode to a fresh Docker Compose deployment."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+from migration_source import source
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path("/opt/marzgo")
+DATA = Path("/var/lib/marzgo")
+BACKUPS = Path("/root")
+
+
+def docker(*args):
+    # Shell variables must never override the staged .env or select a remote host.
+    return subprocess.check_output(
+        ["docker", *args], text=True,
+        env={"PATH": os.defpath + ":/usr/local/bin", "HOME": "/root",
+             "DOCKER_HOST": "unix:///var/run/docker.sock"},
+    ).strip()
+
+
+def compose(*args):
+    return docker("compose", "-f", str(APP / "compose.yml"),
+                  "--env-file", str(APP / ".env"), *args)
+
+
+def inspect(container):
+    return json.loads(docker("inspect", container))[0]
+
+
+def rollback():
+    state = APP / "rollback.json"
+    old, policy = json.loads(state.read_text())
+    inspect(old)
+    compose("rm", "--stop", "--force", "marznode")
+    docker("update", "--restart=" + policy, old)
+    docker("start", old)
+    state.rename(APP / "rolled-back.json")
+    print("Python container started. Verify it in the panel. Staged files retained.")
+
+
+def stage(info, directory, settings, files):
+    backup = Path(tempfile.mkdtemp(prefix="marzgo-migration.", dir=BACKUPS))
+    print("Saving the Python image and data in", backup, flush=True)
+    (backup / "inspect.json").write_text(json.dumps(info))
+    docker("image", "save", "-o", str(backup / "python-image.tar"), info["Image"])
+    shutil.copytree(directory, backup / "data", symlinks=True)
+    for path in (backup / "data").rglob("*"):
+        if path.is_symlink():
+            raise ValueError("Data contains symlinks. Use the manual migration guide.")
+    shutil.copytree(backup / "data", DATA, dirs_exist_ok=True)
+    for name, path in files.items():
+        saved = backup / name
+        docker("cp", info["Id"] + ":" + path, str(saved))
+        if saved.is_symlink() or not saved.is_file() or not saved.stat().st_size:
+            raise ValueError("Expected a nonempty regular file for " + name)
+        shutil.copyfile(saved, DATA / name)
+
+    for name in ("compose.yml", "compose.backends.env"):
+        shutil.copyfile(ROOT / name, APP / name)
+    settings["MARZGO_DATA_DIR"] = str(DATA)
+    (APP / ".env").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
+    if compose("ps", "-aq"):
+        raise ValueError("Compose project marzgo already exists. Use manual migration.")
+    for path in DATA.rglob("*"):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+        os.chown(path, 10001, 10001)
+    DATA.chmod(0o700)
+    os.chown(DATA, 10001, 10001)
+    compose("pull")
+    print(compose("run", "--rm", "--no-deps", "marznode", "-check"))
+    config = json.loads((DATA / "xray_config.json").read_text())
+    tags = [i.get("tag") for i in config["inbounds"]]
+    if not tags or not all(tags):
+        raise ValueError("Missing inbound tags. Check the source config before migrating.")
+    print("Inbound tags:", json.dumps(tags))
+    print((APP / ".env").read_text())
+
+
+def migrate(name):
+    if not name or name.startswith("-"):
+        raise ValueError("Specify a Python container name or ID.")
+    if os.path.lexists(APP) or os.path.lexists(DATA):
+        raise ValueError(f"Need fresh paths {APP} and {DATA}. Existing files left intact.")
+    info = inspect(name)
+    directory, settings, files, policy = source(info)
+    for target in (APP, DATA, BACKUPS):
+        if Path(directory).resolve() in (target, *target.parents):
+            raise ValueError("Source data overlaps migration paths. Use manual migration.")
+    old = info["Id"]
+    APP.mkdir(mode=0o700)
+    try:
+        DATA.mkdir(mode=0o700)
+    except BaseException:
+        APP.rmdir()
+        raise
+    state = APP / "rollback.json"
+    try:
+        stage(info, directory, settings, files)
+        print("Confirm panel DB backup, exact tags and settings, and paused automation.")
+        if input("Active connections will drop. Type SWITCH to continue: ") != "SWITCH":
+            print("Cancelled. Python node unchanged.")
+            return
+        state.write_text(json.dumps([old, policy]))
+    finally:
+        if not state.exists():
+            shutil.rmtree(DATA)
+            shutil.rmtree(APP)
+
+    print("To undo: sudo scripts/migrate --rollback", flush=True)
+    try:
+        docker("update", "--restart=no", old)
+        docker("stop", old)
+        compose("up", "-d", "--no-build", "marznode")
+        time.sleep(15)
+        new = compose("ps", "-q", "marznode")
+        if not new or not running_cleanly(inspect(new)):
+            raise ValueError("Marzgo failed to stay running.")
+    except BaseException:
+        print("Switch failed. Restoring Python node.", file=sys.stderr)
+        rollback()
+        raise
+    print("Verify panel health, tags, hosts, services and existing/new user connections.")
+
+
+def running_cleanly(info):
+    return info["State"]["Running"] and not info["RestartCount"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("container", nargs="?")
+    action.add_argument("--rollback", action="store_true", help="restore the Python node")
+    args = parser.parse_args()
+    if os.geteuid():
+        parser.error("Run with sudo on the Docker host.")
+    os.umask(0o077)
+    try:
+        if args.rollback:
+            rollback()
+        else:
+            migrate(args.container)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, EOFError) as e:
+        sys.exit(f"Migration error: {e}. See INSTALL.md section B.")

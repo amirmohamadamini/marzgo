@@ -109,6 +109,8 @@ Confirm that the existing panel entry becomes healthy, the inbound tags and thei
 
 ## Rollback
 
+If you used the [interactive migration script](docs/migration.md#interactive-migration), run `sudo scripts/migrate --rollback` from the checkout. It uses `/opt/marzgo/rollback.json` to restore the retained container and its restart policy. Keep the deployment directory intact until verification is complete.
+
 ### Return to the original Python deployment
 
 From the migration shell, stop and remove the Go container before starting the retained Python container. This keeps the Go data directory and releases its ports. After Python starts, restore its recorded container restart policy with `docker update`, for example `docker update --restart=always "$old_container"` if it previously used `always`.

@@ -119,6 +119,8 @@ docker compose up -d && sleep 15 && docker compose logs --tail=50 marznode
 
 ## B. Docker: migrate from Python Marznode
 
+For a standard host-network Docker deployment, the [checkout migration guide](docs/migration.md#interactive-migration) also provides an interactive migration script.
+
 This replaces a running `dawsh/marznode` container and keeps the same panel entry, port and tags. Stopping the old node drops active connections, so pick a quiet time. The old container stays on the server for rollback. **Keep this shell open until the end**, because later steps use the variables set here.
 
 1️⃣ In the panel, back up the database and write down the node's address, port, connection backend and every inbound tag. Move any Hysteria or sing-box users to Xray first, because Marzgo runs Xray only.
