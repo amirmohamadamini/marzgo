@@ -15,7 +15,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from migration_source import source
+from migration_source import PYTHON_IMAGE, source
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path("/opt/marzgo")
@@ -119,6 +119,27 @@ def stage(info, directory, settings, files):
     return checked_image
 
 
+def choose_node():
+    rows = docker("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}} {{.Image}}")
+    nodes = [(cid, name) for cid, name, image in map(str.split, rows.splitlines())
+             if PYTHON_IMAGE.fullmatch(image)]
+    if not nodes:
+        raise ValueError("No running dawsh/marznode container found. Check docker ps.")
+    index = 0
+    if len(nodes) > 1:
+        for number, (_, name) in enumerate(nodes, 1):
+            print(f"{number}. {name}")
+        choice = input("Choose the Python node by number (Enter to cancel): ").strip()
+        if not choice:
+            sys.exit("Cancelled. No changes made.")
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(nodes):
+            raise ValueError("Invalid node number. No changes made.")
+        index = int(choice) - 1
+    cid, name = nodes[index]
+    print(f"Selected Python node: {name} ({cid[:12]})")
+    return cid
+
+
 def migrate(name):
     if not name or name.startswith("-"):
         raise ValueError("Specify a Python container name or ID.")
@@ -185,7 +206,7 @@ def migrate(name):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    action = parser.add_mutually_exclusive_group(required=True)
+    action = parser.add_mutually_exclusive_group()
     action.add_argument("container", nargs="?")
     action.add_argument("--rollback", action="store_true", help="restore the Python node")
     args = parser.parse_args()
@@ -201,6 +222,6 @@ if __name__ == "__main__":
         if args.rollback:
             rollback()
         else:
-            migrate(args.container)
+            migrate(args.container or choose_node())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, EOFError) as e:
         sys.exit(f"Migration error: {e}. See INSTALL.md section B.")

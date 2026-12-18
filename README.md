@@ -61,7 +61,7 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-Enter the running Python container name from the list. The script checks the staged node. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
+The script detects the running Python node automatically. If it finds several, choose one by number. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
 
 For rollback, run `sudo python3 /opt/marzgo/scripts/migrate --rollback` on the node. Keep the private backup and original container until verification is complete.
 

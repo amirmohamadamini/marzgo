@@ -16,7 +16,7 @@ This runs the [launcher](../migrate.sh) and code from the current `marzgo` branc
 bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-Enter the running Python container name from the list, or press Enter to cancel. The launcher removes its temporary checkout on exit.
+The script detects the running Python node automatically. If it finds several, choose one by number. The launcher removes its temporary checkout on exit.
 
 ### Option 2. Run from a checkout
 

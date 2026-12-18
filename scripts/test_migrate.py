@@ -110,6 +110,30 @@ class MigrationTests(unittest.TestCase):
                 self.fail(f"Unexpected Go service startup: {args}")
         self.assertEqual(self.config.read_text(), '{"inbounds":[{"tag":"ws"}]}\n')
 
+    def test_detect_single_node_without_prompt(self):
+        rows = "111 unrelated other/marznode:latest\n222 python dawsh/marznode:latest"
+        with patch.dict(self.migrate.__globals__, docker=lambda *args: rows):
+            self.assertEqual(self.migrate.__globals__["choose_node"](), "222")
+        self.confirmation.assert_not_called()
+
+    def test_multiple_nodes_require_valid_selection(self):
+        rows = "111 first dawsh/marznode\n222 second docker.io/dawsh/marznode:v1"
+        choose = self.migrate.__globals__["choose_node"]
+        with patch.dict(choose.__globals__, docker=lambda *args: rows):
+            self.confirmation.side_effect = ["2", "0", ""]
+            self.assertEqual(choose(), "222")
+            with self.assertRaises(ValueError):
+                choose()
+            with self.assertRaises(SystemExit):
+                choose()
+
+    def test_no_matching_node_stops_without_prompt(self):
+        choose = self.migrate.__globals__["choose_node"]
+        with patch.dict(choose.__globals__, docker=lambda *args: "111 go amiramini/marzgo"):
+            with self.assertRaisesRegex(ValueError, "No running"):
+                choose()
+        self.confirmation.assert_not_called()
+
     def test_tls_and_settings(self):
         self.info["Config"]["Env"].remove("INSECURE=true")
         self.info["Config"]["Env"].extend([

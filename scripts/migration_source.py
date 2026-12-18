@@ -3,6 +3,9 @@
 import posixpath
 import re
 
+PYTHON_IMAGE = re.compile(r"(?:(?:index\.)?docker\.io/)?dawsh/marznode"
+                          r"(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?")
+
 
 def source(info):
     """Return host data directory, Compose settings, files to copy and restart policy."""
@@ -14,8 +17,7 @@ def source(info):
 
 def _source(info):
     config, host = info["Config"], info["HostConfig"]
-    if not re.fullmatch(r"(?:(?:index\.)?docker\.io/)?dawsh/marznode"
-                        r"(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?", config["Image"]):
+    if not PYTHON_IMAGE.fullmatch(config["Image"]):
         raise ValueError("Expected a dawsh/marznode image")
     state = info["State"]
     if not state["Running"] or state.get("Paused") or state.get("Restarting"):

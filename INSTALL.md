@@ -127,7 +127,7 @@ For a standard host-network Docker node, [check the prerequisites](docs/migratio
 bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-Choose the Python container from the list. Check the displayed tags and settings before typing `SWITCH`. Verify panel health and client traffic afterward. To undo, run `sudo python3 /opt/marzgo/scripts/migrate --rollback`.
+The script detects the running Python node automatically. If it finds several, choose one by number. Check the displayed tags and settings before typing `SWITCH`. Verify panel health and client traffic afterward. To undo, run `sudo python3 /opt/marzgo/scripts/migrate --rollback`.
 
 ### Option 2. Manual migration for custom deployments
 

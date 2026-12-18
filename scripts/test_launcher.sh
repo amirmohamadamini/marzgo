@@ -7,7 +7,7 @@ export FIXTURE=$tmpdir
 mkdir -p "$FIXTURE/repo/scripts"
 cat > "$FIXTURE/repo/scripts/migrate" <<'PY'
 import os, pathlib, sys
-assert sys.argv[1:] == ["python-node"]
+assert sys.argv[1:] == []
 assert input() == "SWITCH"
 pathlib.Path(os.environ["FIXTURE"], "ran").write_text(sys.argv[0])
 PY
@@ -26,8 +26,5 @@ exit 0
 SH
 chmod +x "$FIXTURE"/{sudo,curl,docker}
 export PATH="$FIXTURE:$PATH"
-bash <(cat migrate.sh) <<< ""
-[[ ! -e "$FIXTURE/ran" ]]
-if bash <(cat migrate.sh) <<< "--rollback"; then exit 1; fi
-bash <(cat migrate.sh) <<< $'python-node\nSWITCH'
+bash <(cat migrate.sh) <<< "SWITCH"
 [[ -s "$FIXTURE/ran" && ! -e "$(cat "$FIXTURE/ran")" ]]
