@@ -28,7 +28,7 @@ The management gRPC server accepts incoming messages up to 256 MiB. A plaintext 
 
 ## Migrate an existing Python node
 
-For a standard Docker deployment, follow the [interactive checkout guide](docs/migration.md#interactive-migration). Run `sudo scripts/migrate OLD_CONTAINER` from a fresh checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Compose v2 are required. The script expects a running host-network `dawsh/marznode` with one bind mount at `/var/lib/marznode`, Xray only and strict JSON. Both destination paths must be fresh. Back up the panel database, record tags and pause config edits and deployment automation before starting. Keep the private backup and original container until verification is complete.
+For a standard Docker deployment, follow the [interactive migration guide](docs/migration.md#interactive-migration). Use the Bash launcher or run `sudo scripts/migrate OLD_CONTAINER` from a checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Compose v2 are required. The script expects a running host-network `dawsh/marznode` with one bind mount at `/var/lib/marznode`, Xray only and strict JSON. Both destination paths must be fresh. Back up the panel database, record tags and pause config edits and deployment automation before starting. Keep the private backup and original container until verification is complete.
 
 ### Manual migration
 
@@ -113,7 +113,7 @@ Confirm that the existing panel entry becomes healthy, the inbound tags and thei
 
 ## Rollback
 
-If you used the [interactive migration script](docs/migration.md#interactive-migration), run `sudo scripts/migrate --rollback` from the checkout. It uses `/opt/marzgo/rollback.json` to restore the retained container and its restart policy. Keep the deployment directory intact until verification is complete.
+If you used the [interactive migration script](docs/migration.md#interactive-migration), run `sudo python3 /opt/marzgo/scripts/migrate --rollback` on the node. It uses `/opt/marzgo/rollback.json` to restore the retained container and its restart policy. Keep the deployment directory intact until verification is complete.
 
 ### Return to the original Python deployment
 

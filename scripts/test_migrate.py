@@ -245,6 +245,9 @@ class MigrationTests(unittest.TestCase):
         self.assertFalse(any(args[0] in {"update", "start"} for args in self.calls))
         state = self.app / "rollback.json"
         self.assertEqual(json.loads(state.read_text()), [OLD_ID, RESTART])
+        for name in ("migrate", "migration_source.py"):
+            self.assertEqual((self.app / "scripts" / name).read_bytes(),
+                             (SCRIPT.parent / name).read_bytes())
         self.fail_remove = False
         rollback()
         self.assertFalse(state.exists())

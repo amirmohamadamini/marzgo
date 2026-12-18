@@ -55,18 +55,17 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 **Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
 
-For a standard Docker node, use a fresh checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Docker Compose v2 are required. Back up the panel database, record the exact tags and associations, and pause config edits, certificate renewal and deployment automation. Replace `OLD_CONTAINER` with the running Python container name.
+**Option 1. Run the migration script** on the Docker host. Back up the panel database, record tags and associations, and pause config edits, certificate renewal and deployment automation. You need Bash, curl, tar, Python 3.8+, Docker Compose v2 and root or sudo access.
 
-```sh
-git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-migration
-cd marzgo-migration
-docker ps
-sudo scripts/migrate OLD_CONTAINER
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-The script checks the staged node. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
+Enter the running Python container name from the list. The script checks the staged node. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
 
-For rollback, run `sudo scripts/migrate --rollback` from the checkout. Keep the private backup and original container until verification is complete. See the [interactive migration guide](docs/migration.md#interactive-migration) for supported configurations and the [manual migration guide](INSTALL.md#b-docker-migrate-from-python-marznode) for custom deployments.
+For rollback, run `sudo python3 /opt/marzgo/scripts/migrate --rollback` on the node. Keep the private backup and original container until verification is complete.
+
+**Option 2.** [Run from a checkout](docs/migration.md#option-2-run-from-a-checkout) to inspect the code first. See the [manual migration guide](INSTALL.md#b-docker-migrate-from-python-marznode) for custom deployments.
 
 ## Run from a source checkout
 

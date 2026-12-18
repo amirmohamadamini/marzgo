@@ -94,6 +94,10 @@ def stage(info, directory, settings, files):
     for name in files:
         shutil.copyfile(backup / name, DATA / name)
 
+    # The one-line launcher deletes its temporary checkout on exit.
+    (APP / "scripts").mkdir(mode=0o700)
+    for name in ("migrate", "migration_source.py"):
+        shutil.copyfile(ROOT / "scripts" / name, APP / "scripts" / name)
     for name in ("compose.yml", "compose.backends.env"):
         shutil.copyfile(ROOT / name, APP / name)
     settings = dict(settings, MARZGO_DATA_DIR=str(DATA))
@@ -157,7 +161,7 @@ def migrate(name):
             shutil.rmtree(DATA)
             shutil.rmtree(APP)
 
-    print("To undo: sudo scripts/migrate --rollback", flush=True)
+    print("To undo: sudo python3 /opt/marzgo/scripts/migrate --rollback", flush=True)
     try:
         docker("update", "--restart=no", old)
         docker("stop", old)
