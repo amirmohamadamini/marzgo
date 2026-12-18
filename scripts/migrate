@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Move a running Python Marznode to a fresh Docker Compose deployment."""
+import argparse
+import fcntl
+import filecmp
+from itertools import chain
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+from migration_source import PYTHON_IMAGE, source
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path("/opt/marzgo")
+DATA = Path("/var/lib/marzgo")
+BACKUPS = Path("/root")
+
+
+def docker(*args):
+    # Shell variables must never override the staged .env or select a remote host.
+    return subprocess.check_output(
+        ["docker", *args], text=True,
+        env={"PATH": os.defpath + ":/usr/local/bin", "HOME": "/root",
+             "DOCKER_HOST": "unix:///var/run/docker.sock"},
+    ).strip()
+
+
+def compose(*args):
+    return docker("compose", "-f", str(APP / "compose.yml"),
+                  "--env-file", str(APP / ".env"), *args)
+
+
+def inspect(container):
+    return json.loads(docker("inspect", container))[0]
+
+
+def image_id():
+    return docker("image", "inspect", "-f", "{{.Id}}", "docker.io/amiramini/marzgo:latest")
+
+
+def rollback():
+    state = APP / "rollback.json"
+    old, policy = json.loads(state.read_text())
+    inspect(old)
+    new = compose("ps", "-a", "-q", "marznode")
+    if new:
+        mounts = inspect(new)["Mounts"]
+        if not any(m["Source"] == str(DATA) and m["Destination"] == "/var/lib/marznode"
+                   for m in mounts):
+            raise ValueError("Unexpected Marzgo data mount. Refusing to remove container.")
+        docker("stop", new)
+        docker("rm", new)
+    docker("update", "--restart=" + policy, old)
+    docker("start", old)
+    time.sleep(2)
+    restored = inspect(old)["State"]
+    if not restored["Running"] or restored.get("Restarting"):
+        raise ValueError("Python node exited. Check docker logs and retry --rollback.")
+    state.rename(APP / "rolled-back.json")
+    print("Python container started. Verify it in the panel. Staged files retained.")
+
+
+def copy_inputs(old, files, destination):
+    for name, path in files.items():
+        saved = destination / name
+        docker("cp", old + ":" + path, str(saved))
+        if saved.is_symlink() or not saved.is_file() or not saved.stat().st_size:
+            raise ValueError("Expected a nonempty regular file for " + name)
+
+
+def stage(info, directory, settings, files):
+    backup = Path(tempfile.mkdtemp(prefix="marzgo-migration.", dir=BACKUPS))
+    print("Saving the Python image and data in", backup, flush=True)
+    (backup / "inspect.json").write_text(json.dumps(info))
+    docker("image", "save", "-o", str(backup / "python-image.tar"), info["Image"])
+    shutil.copytree(directory, backup / "data", symlinks=True)
+    snapshot = backup / "data"
+    if any(path.is_symlink() for path in snapshot.rglob("*")):
+        raise ValueError("Data contains symlinks. Use the manual migration guide.")
+    # Keep DATA private even when the original bind mount is world-writable.
+    for path in snapshot.iterdir():
+        if path.is_dir():
+            shutil.copytree(path, DATA / path.name)
+        else:
+            shutil.copyfile(path, DATA / path.name)
+    copy_inputs(info["Id"], files, backup)
+    for name in files:
+        shutil.copyfile(backup / name, DATA / name)
+
+    # The one-line launcher deletes its temporary checkout on exit.
+    (APP / "scripts").mkdir(mode=0o700)
+    for name in ("migrate", "migration_source.py"):
+        shutil.copyfile(ROOT / "scripts" / name, APP / "scripts" / name)
+    for name in ("compose.yml", "compose.backends.env"):
+        shutil.copyfile(ROOT / name, APP / name)
+    settings = dict(settings, MARZGO_DATA_DIR=str(DATA))
+    (APP / ".env").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
+    if compose("ps", "-aq"):
+        raise ValueError("Compose project marzgo already exists. Use manual migration.")
+    for path in chain(DATA.rglob("*"), (DATA,)):
+        path.chmod(0o700 if path.is_dir() else 0o600)
+        os.chown(path, 10001, 10001)
+    compose("pull")
+    checked_image = image_id()
+    print(compose("run", "--pull", "never", "--rm", "--no-deps", "marznode", "-check"))
+    config = json.loads((DATA / "xray_config.json").read_text())
+    tags = [i["tag"] for i in config["inbounds"] if "tag" in i]
+    if not tags or not all(tags):
+        raise ValueError("Missing inbound tags. Check the source config before migrating.")
+    print("Inbound tags:", json.dumps(tags))
+    print((APP / ".env").read_text())
+    return checked_image
+
+
+def choose_node():
+    rows = docker("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}} {{.Image}}")
+    nodes = [(cid, name) for cid, name, image in map(str.split, rows.splitlines())
+             if PYTHON_IMAGE.fullmatch(image)]
+    if not nodes:
+        raise ValueError("No running dawsh/marznode container found. Check docker ps.")
+    index = 0
+    if len(nodes) > 1:
+        for number, (_, name) in enumerate(nodes, 1):
+            print(f"{number}. {name}")
+        choice = input("Choose the Python node by number (Enter to cancel): ").strip()
+        if not choice:
+            sys.exit("Cancelled. No changes made.")
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(nodes):
+            raise ValueError("Invalid node number. No changes made.")
+        index = int(choice) - 1
+    cid, name = nodes[index]
+    print(f"Selected Python node: {name} ({cid[:12]})")
+    return cid
+
+
+def migrate(name):
+    if not name or name.startswith("-"):
+        raise ValueError("Specify a Python container name or ID.")
+    if os.path.lexists(APP) or os.path.lexists(DATA):
+        raise ValueError(f"Need fresh paths {APP} and {DATA}. Existing files left intact.")
+    info = inspect(name)
+    directory, settings, files, policy = source(info)
+    for target in (APP, DATA, BACKUPS):
+        if Path(directory).resolve() in (target, *target.parents):
+            raise ValueError("Source data overlaps migration paths. Use manual migration.")
+    old = info["Id"]
+    APP.mkdir(mode=0o700)
+    try:
+        DATA.mkdir(mode=0o700)
+    except BaseException:
+        APP.rmdir()
+        raise
+    state = APP / "rollback.json"
+    try:
+        checked_image = stage(info, directory, settings, files)
+        print("Confirm panel DB backup, exact tags and settings, and paused automation.")
+        if input("Active connections will drop. Type SWITCH to continue: ") != "SWITCH":
+            print("Cancelled. Python node unchanged.")
+            return
+        if compose("ps", "-aq") or image_id() != checked_image:
+            raise ValueError("Compose project or image changed during staging. Retry migration.")
+        if source(inspect(old)) != (directory, settings, files, policy):
+            raise ValueError("Python node settings changed during staging. Retry migration.")
+        with tempfile.TemporaryDirectory(dir=APP) as temp:
+            copy_inputs(old, files, Path(temp))
+            for filename in files:
+                staged = DATA / filename
+                if staged.is_symlink() or not filecmp.cmp(Path(temp) / filename, staged, shallow=False):
+                    raise ValueError(f"{filename} changed during staging. Pause edits and retry.")
+        pending = APP / "rollback.tmp"
+        pending.write_text(json.dumps([old, policy]))
+        pending.rename(state)
+    finally:
+        if not state.exists():
+            shutil.rmtree(DATA)
+            shutil.rmtree(APP)
+
+    print("To undo: sudo python3 /opt/marzgo/scripts/migrate --rollback", flush=True)
+    try:
+        docker("update", "--restart=no", old)
+        docker("stop", old)
+        compose("up", "-d", "--no-build", "--pull", "never", "marznode")
+        time.sleep(15)
+        new = compose("ps", "-q", "marznode")
+        current = inspect(new) if new else None
+        if (not current or not current["State"]["Running"] or current["RestartCount"]
+                or current["Image"] != checked_image):
+            raise ValueError("Marzgo failed to stay running.")
+        address = settings["SERVICE_ADDRESS"]
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(address, address)
+        with socket.create_connection((host, int(settings["SERVICE_PORT"])), timeout=3):
+            pass
+    except BaseException:
+        print("Switch failed. Restoring Python node.", file=sys.stderr)
+        rollback()
+        raise
+    print("Verify panel health, tags, hosts, services and existing/new user connections.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("container", nargs="?")
+    action.add_argument("--rollback", action="store_true", help="restore the Python node")
+    args = parser.parse_args()
+    if os.geteuid():
+        parser.error("Run with sudo on the Docker host.")
+    os.umask(0o077)
+    try:
+        lock = open("/run/marzgo-migrate.lock", "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Another migration or rollback is in progress.")
+        if args.rollback:
+            rollback()
+        else:
+            migrate(args.container or choose_node())
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, EOFError) as e:
+        sys.exit(f"Migration error: {e}. See INSTALL.md section B.")

@@ -55,41 +55,17 @@ If Xray reads proxy certificates or other files outside the data directory, moun
 
 **Keep the original panel entry, address and Xray tags.** The panel removes inbound tags that disappear during discovery, together with their host and service assignments. Marzgo runs Xray only, so move any sing-box or Hysteria users to Xray inbounds first. Stopping the old node closes active proxy connections, so plan a maintenance window. The Python container stays on the host for rollback.
 
-Follow [Migrate from the Python Marznode](INSTALL.md#b-docker-migrate-from-python-marznode) for the full procedure.
+**Option 1. Run the migration script** on the Docker host. Back up the panel database, record tags and associations, and pause config edits, certificate renewal and deployment automation. You need Bash, curl, tar, Python 3.8+, Docker Compose v2 and root or sudo access.
 
-1. **Record and back up.** Back up the panel database and record the node's port, connection backend, exact inbound tags and their host and service assignments. On the node, record the old container's name, restart policy, mounts and environment, then save its image, data and server keypair.
-2. **Stage a separate data directory**, such as `/var/lib/marzgo`, with `xray_config.json`, `client.pem` and the old `server.cert` and `server.key`, owned by UID `10001`.
-3. **Match the old settings** in `/opt/marzgo/.env`: `MARZGO_DATA_DIR`, `SERVICE_ADDRESS`, `SERVICE_PORT`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any custom `XRAY_VLESS_REALITY_FLOW`. A node on port `5566` must keep `5566`. A localhost plaintext node must keep its loopback bind and `INSECURE=true`.
-4. **Check while the old node still serves**, then compare the exact tags in the staged config with your record. The inbound count cannot catch a renamed tag.
-
-```sh
-cd /opt/marzgo
-docker compose pull
-docker compose run --rm --no-deps marznode -check
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-5. **Switch.** Pause any automation that starts the old node. In the shell where `old_container` and `old_restart` are set from step 1:
+The script detects the running Python node automatically. If it finds several, choose one by number. Compare the displayed tags and settings against your records before typing `SWITCH`. Verify panel health, tags and fresh client connections afterward.
 
-```sh
-docker update --restart=no "$old_container" &&
-  docker stop "$old_container" &&
-  docker compose up -d
-docker compose logs --tail=50 marznode
-```
+For rollback, run `sudo python3 /opt/marzgo/scripts/migrate --rollback` on the node. Keep the private backup and original container until verification is complete.
 
-6. **Verify with real users.** Wait for the same panel entry to reconnect. Check the original tags, hosts and services, open a fresh connection with an existing subscription on every transport in use, and confirm a newly assigned test user connects and its traffic increases. If a new or reset user fails, save the username, tag, time and logs **before** restarting anything, because a restart sends a full user snapshot that can hide the failure.
-
-### Roll back
-
-From `/opt/marzgo`, in the same shell:
-
-```sh
-docker compose rm --stop --force marznode &&
-  docker start "$old_container" &&
-  docker update --restart="$old_restart" "$old_container"
-```
-
-Verify panel health, inventory and a fresh client connection. If discovery already removed host or service assignments, restore them from the panel backup. For a missing old container, see [rollback options](OPERATIONS.md#rollback).
+**Option 2.** [Run from a checkout](docs/migration.md#option-2-run-from-a-checkout) to inspect the code first. See the [manual migration guide](INSTALL.md#b-docker-migrate-from-python-marznode) for custom deployments.
 
 ## Run from a source checkout
 

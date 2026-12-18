@@ -1,6 +1,47 @@
 # Migrate an existing Python Marznode to Go
 
-This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections. This guide uses a Git checkout and the `marzgoctl` helper. For the default setup using the published Docker image, follow the [Docker migration guide](../INSTALL.md#b-docker-migrate-from-python-marznode).
+This example replaces a Python service named `marznode`, running `dawsh/marznode:latest` with host networking and a management listener on TCP **5566**. Keep the same Marzneshin panel entry, address, connection backend and inbound tags. The panel keeps its database and sends the Go node its users after reconnecting. Plan a maintenance window because stopping the old node closes active proxy connections. The launcher downloads the migration files automatically. For the default setup using the published Docker image, follow the [Docker migration guide](../INSTALL.md#b-docker-migrate-from-python-marznode).
+
+## Interactive migration
+
+For a running standard host-network `dawsh/marznode` container with `/var/lib/marznode` bind-mounted, run on the Linux node host. Python 3.8+, Docker and Docker Compose v2 are required. The script expects one bind mount, Xray only, strict JSON and settings visible in Docker’s environment. Use the manual steps for additional mounts, internal dotenv overrides or remapped container UIDs.
+
+Back up the panel database, record the exact tags and associations, and pause config edits and deployment automation. Both `/opt/marzgo` and `/var/lib/marzgo` must be absent.
+
+### Option 1. Run from Bash
+
+This runs the [launcher](../migrate.sh) and code from the current `marzgo` branch as root. It requires curl and tar and uses sudo if needed.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
+```
+
+The script detects the running Python node automatically. If it finds several, choose one by number. The launcher removes its temporary checkout on exit.
+
+### Option 2. Run from a checkout
+
+Clone outside the destination and review the files before running them. Replace `OLD_CONTAINER` with the Python container name.
+
+```sh
+git clone --branch marzgo https://github.com/amirmohamadamini/marzgo.git marzgo-migration
+cd marzgo-migration
+docker ps
+sudo scripts/migrate OLD_CONTAINER
+```
+
+### Verify and switch
+
+The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It runs preflight while the Python node is serving. Check the displayed inbound tags and settings against your records, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. Before stopping Python, the script rechecks the image, container settings, Xray config and management files. Keep edits and certificate renewal paused throughout the switch.
+
+The script attempts rollback if startup fails, the container exits or restarts, or the management port is unreachable at the 15-second check. After switching, verify panel health, tag associations and fresh proxy connections for existing and newly assigned users. The startup check cannot verify panel health. Retain the backup and original container through verification. To roll back with the saved local script, run
+
+```sh
+sudo python3 /opt/marzgo/scripts/migrate --rollback
+```
+
+If the switch is interrupted after the rollback command appears, check which container is running and use the same rollback command to restore Python. If rollback fails, keep `/opt/marzgo/rollback.json`, correct the reported problem and retry. A completed rollback keeps the staged directories. Inspect them before planning another migration. Protect the backup because it contains Docker environment settings and may contain private keys.
+
+The manual procedure below remains available for custom deployments or when you need to perform each step yourself.
 
 ## Upgrade an existing Marzgo container
 
