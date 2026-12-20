@@ -62,8 +62,10 @@ jobs:
           - shard: transports-grpclib
             run: '^TestStandaloneTransports$'
             skip: '^TestStandaloneTransports$/^grpcio$'
+          - shard: panel
+            run: '^(TestPanelConfigEdit|TestPanelMembership)$'
           - shard: rest
-            skip: '^(TestStandaloneNode|TestStandaloneTransports)$'
+            skip: '^(TestStandaloneNode|TestStandaloneTransports|TestPanelConfigEdit|TestPanelMembership)$'
     name: panel-test (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@v7
