@@ -5,12 +5,26 @@ on:
     branches: [marzgo]
     tags: ['v*']
   pull_request:
+    # Prose-only PRs skip CI. docs/ARCHITECTURE.md stays because internal/layers_test.go reads it,
+    # and merges to marzgo always run the full suite before publishing.
+    paths:
+      - '**'
+      - '!**.md'
+      - 'docs/ARCHITECTURE.md'
 # A new PR commit cancels the outdated run; marzgo and tag runs queue in order so publishes never race.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
+# Xray pins for the live tests. XRAY_VERSION must match the Dockerfile and INSTALL.md (go-test checks).
+# Xray 26.6.27 drops some client-side VLESS WS+TLS requests, so the fixtures' proxy client is a
+# separate 26.11.9 binary. XRAY_BIN and the image stay the server.
+env:
+  XRAY_VERSION: 26.6.27
+  XRAY_SHA256: b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
+  XRAY_CLIENT_VERSION: 26.11.9
+  XRAY_CLIENT_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
 jobs:
   go-test:
     runs-on: ubuntu-latest
@@ -24,20 +38,34 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go generate ./internal/gen/xraypb && git diff --exit-code -- internal/gen/xraypb
+      - name: Check the Xray pin matches the image and install guide
+        run: |
+          grep -Fq "FROM ghcr.io/xtls/xray-core:$XRAY_VERSION AS xray" Dockerfile
+          grep -Fq "releases/download/v$XRAY_VERSION/" INSTALL.md
   panel-test:
     runs-on: ubuntu-latest
     # The live tests run serially within a package; split the slowest ones across runners.
-    # The "rest" shard skips the named tests, so new tests land there automatically.
+    # The standalone tests spend most of their time waiting for the unchanged panel to reconnect
+    # after a node restart, so each panel transport gets its own runner. The grpclib shards and
+    # "rest" are defined by what they skip, so new subtests and tests land in one automatically.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - shard: node
+          - shard: node-grpcio
+            run: '^TestStandaloneNode$/^grpcio$'
+          - shard: node-grpclib
             run: '^TestStandaloneNode$'
-          - shard: transports
+            skip: '^TestStandaloneNode$/^grpcio$'
+          - shard: transports-grpcio
+            run: '^TestStandaloneTransports$/^grpcio$'
+          - shard: transports-grpclib
             run: '^TestStandaloneTransports$'
+            skip: '^TestStandaloneTransports$/^grpcio$'
+          - shard: panel
+            run: '^(TestPanelConfigEdit|TestPanelMembership)$'
           - shard: rest
-            skip: '^(TestStandaloneNode|TestStandaloneTransports)$'
+            skip: '^(TestStandaloneNode|TestStandaloneTransports|TestPanelConfigEdit|TestPanelMembership)$'
     name: panel-test (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@v7
@@ -55,39 +83,43 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v7
+      - id: python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: .fixtures/panel/requirements.txt
+      # The panel's dependencies are pinned, so the whole virtual environment is cached. The key
+      # includes the exact Python build because the venv links to that interpreter.
+      - id: venv
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/panel-venv
+          key: panel-venv-${{ runner.os }}-${{ steps.python.outputs.python-path }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('.fixtures/panel/requirements.txt') }}
+      - if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv "$RUNNER_TEMP/panel-venv"
+          "$RUNNER_TEMP/panel-venv/bin/python" -m pip install -r .fixtures/panel/requirements.txt
+      - id: xray
+        uses: ./.github/actions/setup-xray
+        with:
+          version: ${{ env.XRAY_VERSION }}
+          sha256: ${{ env.XRAY_SHA256 }}
+          dir: xray
+      - id: xray-client
+        uses: ./.github/actions/setup-xray
+        with:
+          version: ${{ env.XRAY_CLIENT_VERSION }}
+          sha256: ${{ env.XRAY_CLIENT_SHA256 }}
+          dir: xray-client
       - name: Run real panel and Xray integration tests
         env:
           TEST_RUN: ${{ matrix.run }}
           TEST_SKIP: ${{ matrix.skip }}
-        run: |
-          python -m venv "$RUNNER_TEMP/panel-venv"
-          export PANEL_PYTHON="$RUNNER_TEMP/panel-venv/bin/python"
-          export PANEL_ROOT="$GITHUB_WORKSPACE/.fixtures/panel"
-          export PANEL_FIXTURES_DIR="$GITHUB_WORKSPACE/.fixtures/legacy/integration"
-          "$PANEL_PYTHON" -m pip install -r "$PANEL_ROOT/requirements.txt"
-          curl --fail --location --silent --show-error \
-            https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-64.zip \
-            -o "$RUNNER_TEMP/xray.zip"
-          printf '%s  %s\n' b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf \
-            "$RUNNER_TEMP/xray.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/xray"
-          export XRAY_BIN="$RUNNER_TEMP/xray/xray"
-          chmod +x "$XRAY_BIN"
-          # Xray 26.6.27 drops some client-side VLESS WS+TLS requests, so the
-          # fixtures' proxy client is a separate 26.11.9 binary. XRAY_BIN stays the server.
-          curl --fail --location --silent --show-error \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
-            -o "$RUNNER_TEMP/xray-client.zip"
-          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
-            "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
-          export XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray"
-          go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./test/integration
+          PANEL_PYTHON: ${{ runner.temp }}/panel-venv/bin/python
+          PANEL_ROOT: ${{ github.workspace }}/.fixtures/panel
+          PANEL_FIXTURES_DIR: ${{ github.workspace }}/.fixtures/legacy/integration
+          XRAY_BIN: ${{ steps.xray.outputs.path }}
+          XRAY_CLIENT_BIN: ${{ steps.xray-client.outputs.path }}
+        run: go test -race -count=1 -v -run "$TEST_RUN" -skip "$TEST_SKIP" ./test/integration
   compose-test:
     runs-on: ubuntu-latest
     steps:
@@ -95,8 +127,16 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - id: xray-client
+        uses: ./.github/actions/setup-xray
+        with:
+          version: ${{ env.XRAY_CLIENT_VERSION }}
+          sha256: ${{ env.XRAY_CLIENT_SHA256 }}
+          dir: xray-client
       - name: Build and authenticate the node
         env:
+          # The image is the server; the test's proxy client runs on the host.
+          XRAY_CLIENT_BIN: ${{ steps.xray-client.outputs.path }}
           SERVICE_ADDRESS: 127.0.0.1
           SERVICE_PORT: "25980"
           AUTH_GENERATION_ALGORITHM: xxh128
@@ -131,16 +171,7 @@ jobs:
           test "$("${compose[@]}" exec -T marznode cat /proc/1/comm)" = marzgo
           "${compose[@]}" exec -T marznode grep -Eq '^Uid:[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001[[:space:]]+10001$' /proc/1/status
           "${compose[@]}" exec -T marznode grep -Eq '^CapEff:[[:space:]]+0000000000000400$' /proc/1/status
-          # Xray 26.6.27 drops some client-side VLESS WS+TLS requests, so the
-          # proxy client is a separate 26.11.9 binary. The image stays the server.
-          curl --fail --location --silent --show-error \
-            https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip \
-            -o "$RUNNER_TEMP/xray-client.zip"
-          printf '%s  %s\n' b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82 \
-            "$RUNNER_TEMP/xray-client.zip" | sha256sum --check
-          unzip -q "$RUNNER_TEMP/xray-client.zip" -d "$RUNNER_TEMP/xray-client"
-          XRAY_CLIENT_BIN="$RUNNER_TEMP/xray-client/xray" \
-            go test -count=1 -v ./test/integration -run '^TestComposeImage$'
+          go test -count=1 -v ./test/integration -run '^TestComposeImage$'
           handshake=$(timeout 4 openssl s_client -connect 127.0.0.1:25981 -servername localhost \
             -alpn h2,http/1.1 -verify_hostname localhost -verify_return_error \
             -CAfile "$MARZGO_DATA_DIR/proxy.pem" </dev/null)

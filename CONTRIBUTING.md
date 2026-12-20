@@ -19,7 +19,7 @@ go vet ./...
 go test -race ./...
 ```
 
-Both must pass before a pull request is merged. The live tests in `test/integration` also need `XRAY_BIN` and a Marzneshin checkout. [AGENTS.md](AGENTS.md#run-checks) lists the variables, and [.github/workflows/checks.yml](.github/workflows/checks.yml) shows the pinned Xray download that CI uses.
+Both must pass before a pull request is merged. The live tests in `test/integration` also need `XRAY_BIN` and a Marzneshin checkout. [AGENTS.md](AGENTS.md#run-checks) lists the variables, and [.github/workflows/checks.yml](.github/workflows/checks.yml) pins the Xray versions and checksums that CI uses in its top-level `env` block. CI fails if `XRAY_VERSION` there differs from the Dockerfile or [INSTALL.md](INSTALL.md). Pull requests that change only Markdown files skip CI, except `docs/ARCHITECTURE.md`, which a test reads; merges to `marzgo` always run every check.
 
 ## Pull requests
 
