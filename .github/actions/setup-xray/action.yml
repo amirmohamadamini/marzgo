@@ -1,0 +1,33 @@
+name: Set up Xray
+description: Download a pinned Xray Linux amd64 release, verify its SHA-256 and expose the binary path.
+inputs:
+  version:
+    description: Xray release without the leading v.
+    required: true
+  sha256:
+    description: SHA-256 of Xray-linux-64.zip for that release.
+    required: true
+  dir:
+    description: Directory name under RUNNER_TEMP to unpack into.
+    required: true
+outputs:
+  path:
+    description: Absolute path of the Xray executable.
+    value: ${{ steps.fetch.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+        DIR: ${{ runner.temp }}/${{ inputs.dir }}
+      run: |
+        zip="$DIR.zip"
+        curl --fail --location --silent --show-error --retry 3 \
+          "https://github.com/XTLS/Xray-core/releases/download/v$VERSION/Xray-linux-64.zip" -o "$zip"
+        printf '%s  %s\n' "$SHA256" "$zip" | sha256sum --check
+        unzip -q "$zip" -d "$DIR"
+        chmod +x "$DIR/xray"
+        echo "path=$DIR/xray" >> "$GITHUB_OUTPUT"
