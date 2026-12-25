@@ -61,18 +61,23 @@ docker inspect --format 'Image={{.Config.Image}} ID={{.Image}} WorkDir={{.Config
 docker inspect --format '{{json .Mounts}}' "$old_container"
 ```
 
-For the default data mount, save the exact original image and copy the data as follows. Substitute the actual host path from the inspection if it differs. Back up any additional mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too. Continue only if no line starts with `STOP`.
+For the default data mount, save the exact original image and copy the data as follows. Substitute the actual host path from the inspection if it differs. Back up any additional mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too, and check their copies in the same way. The step also stops, and deletes its copy, if the data contains anything other than files, folders and links. A compromised container could have planted a device file there that gives access to the host’s disk. Remove such an entry from the old data only after you know what created it. Continue only if no line starts with `STOP`.
 
 ```sh
 backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
 old_image=$(docker inspect --format '{{.Image}}' "$old_container")
 docker image save -o "$backup_dir/python-image.tar" "$old_image"
-sudo -v && (
+[ -n "$backup_dir" ] && sudo -v && (
   docker pause "$old_container" || exit
   trap 'docker unpause "$old_container" || exit 1' EXIT
   trap 'exit 1' HUP INT TERM
-  sudo cp -a /var/lib/marznode "$backup_dir/data"
-) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
+  sudo cp -a /var/lib/marznode "$backup_dir/data" || exit
+  special=$(sudo find "$backup_dir/data" ! -type f ! -type d ! -type l -print) || exit
+  [ -z "$special" ] || { echo "Special files in the copy:" "$special" >&2; exit 1; }
+) || {
+  [ -z "$backup_dir" ] || sudo rm -rf "$backup_dir/data"
+  echo "STOP: the data was not copied. Fix the error above and repeat this step." >&2
+}
 ```
 
 ### 2. Stage Go alongside the old project

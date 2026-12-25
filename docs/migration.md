@@ -79,18 +79,23 @@ Keep this shell open through verification so `old_container` and `old_restart` a
 
 Back up the panel database using the procedure for your database engine. Pause Xray config edits and save the old deployment files, effective environment, Xray source, mounted data, proxy certificates and management credentials. Keep this backup private and outside the checkout.
 
-The copy below assumes the old container mounts `/var/lib/marznode` from the same host path. Substitute the host path from `docker inspect` and back up any other mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too. Continue only if no line starts with `STOP`.
+The copy below assumes the old container mounts `/var/lib/marznode` from the same host path. Substitute the host path from `docker inspect` and back up any other mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too, and check their copies in the same way. The step also stops, and deletes its copy, if the data contains anything other than files, folders and links. A compromised container could have planted a device file there that gives access to the host’s disk. Remove such an entry from the old data only after you know what created it. Continue only if no line starts with `STOP`.
 
 ```sh
 backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
 old_image=$(docker inspect --format '{{.Image}}' "$old_container")
 docker image save -o "$backup_dir/python-image.tar" "$old_image"
-sudo -v && (
+[ -n "$backup_dir" ] && sudo -v && (
   docker pause "$old_container" || exit
   trap 'docker unpause "$old_container" || exit 1' EXIT
   trap 'exit 1' HUP INT TERM
-  sudo cp -a /var/lib/marznode "$backup_dir/data"
-) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
+  sudo cp -a /var/lib/marznode "$backup_dir/data" || exit
+  special=$(sudo find "$backup_dir/data" ! -type f ! -type d ! -type l -print) || exit
+  [ -z "$special" ] || { echo "Special files in the copy:" "$special" >&2; exit 1; }
+) || {
+  [ -z "$backup_dir" ] || sudo rm -rf "$backup_dir/data"
+  echo "STOP: the data was not copied. Fix the error above and repeat this step." >&2
+}
 ```
 
 ## 3️⃣ Stage a separate Go checkout and data directory

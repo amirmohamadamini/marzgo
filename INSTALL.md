@@ -145,15 +145,20 @@ old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostCon
 
 Note `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any `XRAY_VLESS_REALITY_FLOW` from the output.
 
-3️⃣ Back up the old image, data and server keys. If the mounts in step 2 show another host folder or the env shows other key paths, use those. The old node is paused while its data is copied, so that it cannot change files during the copy. Proxy traffic freezes for that moment. Continue only if no line starts with `STOP`.
+3️⃣ Back up the old image, data and server keys. If the mounts in step 2 show another host folder or the env shows other key paths, use those. The old node is paused while its data is copied, so that it cannot change files during the copy. Proxy traffic freezes for that moment. The step also stops, and deletes its copy, if the data contains anything other than files, folders and links. A compromised container could have planted a device file there that gives access to the host's disk. Remove such an entry from the old data only after you know what created it. Continue only if no line starts with `STOP`.
 
 ```sh
 backup_dir=$(mktemp -d /root/marzgo-migration.XXXXXXXX) && docker image save -o "$backup_dir/python-image.tar" "$(docker inspect -f '{{.Image}}' "$old_container")" && (
   docker pause "$old_container" || exit
   trap 'docker unpause "$old_container" || exit 1' EXIT
   trap 'exit 1' HUP INT TERM
-  cp -a /var/lib/marznode "$backup_dir/data"
-) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
+  cp -a /var/lib/marznode "$backup_dir/data" || exit
+  special=$(find "$backup_dir/data" ! -type f ! -type d ! -type l -print) || exit
+  [ -z "$special" ] || { echo "Special files in the copy:" "$special" >&2; exit 1; }
+) || {
+  [ -z "$backup_dir" ] || rm -rf "$backup_dir/data"
+  echo "STOP: the data was not copied. Fix the error above and repeat this step." >&2
+}
 for name in server.cert server.key; do
   docker cp "$old_container:/app/$name" "$backup_dir/$name" && [ -f "$backup_dir/$name" ] && [ ! -L "$backup_dir/$name" ] ||
     { rm -rf "$backup_dir/$name"; echo "STOP: $name is not a regular file in the old container." >&2; }
@@ -307,6 +312,7 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 LimitNOFILE=1048576
 
 [Install]
