@@ -9,7 +9,13 @@ If Docker Engine and the Compose plugin are already installed, continue to step 
 ```sh
 apt-get update
 apt-get install -y ca-certificates curl git nano
-curl -fsSL https://get.docker.com -o /tmp/get-docker.sh && sh /tmp/get-docker.sh
+(
+  set -e
+  download_dir=$(mktemp -d)
+  trap 'rm -rf "$download_dir"' EXIT
+  curl -fsSL https://get.docker.com -o "$download_dir/get-docker.sh"
+  sh "$download_dir/get-docker.sh"
+)
 systemctl enable --now docker
 docker info >/dev/null
 docker compose version

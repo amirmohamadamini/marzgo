@@ -19,7 +19,7 @@ This release fixes recovery problems found in an audit of the node.
 - Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.
 - The manual migration steps in INSTALL.md keep the retry count of an `on-failure` restart policy.
 - Security: with `INSECURE=true`, proxy users can no longer reach the plaintext panel port through Xray. This blocks that port number on every host for proxy users. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
-- Security: the Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`.
+- Security: the Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`. The Docker install step in docs/installation.md does the same with its script.
 - Security: the migration script and the manual guides pause the old container while its data is copied, so a compromised container can no longer make root copy other host files. Proxy traffic freezes for that moment. The guides also refuse a server certificate or key that is not a regular file.
 - Security: a user update that names an unknown inbound tag no longer loses its other changes. The node logs and ignores that tag, so a rotated key or a removed inbound takes effect at once.
 - Security: lost or late panel messages can no longer keep or restore a revoked user. A second panel stream does not hide lost updates, waiting updates of an old connection are canceled when the panel resyncs, and a slow user snapshot does not undo changes that arrived during its upload.
