@@ -1,12 +1,15 @@
 package panel
 
 import (
+	"context"
+	"maps"
 	"net"
 	"sync"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/peer"
 )
 
 // The grpcio panel pings every eight seconds, even without an open call.
@@ -33,39 +36,54 @@ type session struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	streams  int
-	detached bool      // the last SyncUsers stream ended without a resync since
-	pollAt   time.Time // first usage poll since detaching
-	until    time.Time // connections are refused until then
+	streams  map[grpc.ServerStream]string // open SyncUsers streams by peer address
+	detached bool                         // the last SyncUsers stream ended without a resync since
+	pollAt   time.Time                    // first usage poll since detaching
+	until    time.Time                    // connections are refused until then
 	conns    map[net.Conn]struct{}
 }
 
 func newSession() *session {
-	return &session{now: time.Now, conns: make(map[net.Conn]struct{})}
+	return &session{now: time.Now, streams: make(map[grpc.ServerStream]string), conns: make(map[net.Conn]struct{})}
 }
 
-func (s *session) openStream() {
+// peerAddress identifies the panel connection that carries a call.
+func peerAddress(ctx context.Context) string {
+	if p, ok := peer.FromContext(ctx); ok {
+		return p.Addr.String()
+	}
+	return ""
+}
+
+func (s *session) openStream(stream grpc.ServerStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.streams++
+	s.streams[stream] = peerAddress(stream.Context())
 	s.detached, s.pollAt = false, time.Time{}
 }
 
-func (s *session) closeStream() {
+func (s *session) closeStream(stream grpc.ServerStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.streams--
-	if s.streams == 0 {
+	if _, ok := s.streams[stream]; !ok {
+		return // The panel already resynced on another connection.
+	}
+	delete(s.streams, stream)
+	if len(s.streams) == 0 {
 		s.detached, s.pollAt = true, time.Time{}
 	}
 }
 
 // resync records a snapshot attempt. The grpclib panel opens its next
 // SyncUsers stream only with its first update, and a panel that keeps
-// retrying a rejected snapshot already knows it is out of sync.
-func (s *session) resync() {
+// retrying a rejected snapshot already knows it is out of sync. Streams of
+// other connections are obsolete: a lost connection can take 40 seconds to
+// time out, and its end must not count against the resynced panel. A stream
+// on the same connection stays in use.
+func (s *session) resync(from string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	maps.DeleteFunc(s.streams, func(_ grpc.ServerStream, address string) bool { return address != from })
 	s.detached, s.pollAt = false, time.Time{}
 }
 

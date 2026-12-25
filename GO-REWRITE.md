@@ -41,7 +41,7 @@ XRAY_BIN="$(realpath ../xray)" go test -count=1 -v ./test/integration
 
 The test starts its own loopback Xray process and HTTP origin. It populates 5,000 accounts on one inbound, checks the backend's account count, and exchanges traffic using existing Marznude credentials. It checks the exact mutations for an unchanged snapshot, rotation, revocation and reactivation. It also discards one successful add acknowledgement and exercises explicit retry. Each probe uses a fresh connection. Elapsed times begin with decoded targets in memory.
 
-The incremental user stream skips a rejected update and continues with the next user. `TestPanelMembership` sends a retired tag before a quota reset and verifies restored proxy access through both panel clients. Full snapshots retain their validation and error reporting.
+A rejected inbound does not stop the user's remaining inbounds. The Python reference stops at the first rejection, but only because the exception leaves its loop. The incremental user stream skips a rejected update and continues with the next user. `TestPanelMembership` sends a retired tag before a quota reset and verifies restored proxy access through both panel clients. Full snapshots retain their validation and error reporting.
 
 The panel adapter schedules retries for uncertain operations and finishes accepted updates after cancellation. Before retrying an uncertain add, the reconciler removes the possibly installed account. This matters for Shadowsocks, whose validator permits duplicate adds for the same email. `TestShadowsocksLostAddReply` verifies one account after repair and zero after revocation against the real Xray process.
 
@@ -96,7 +96,7 @@ A valid replacement must pass Xray's config test, start its management API and r
 
 The integration fixture runs the upstream config-save route handler, both panel transports and a disposable database. It checks source readback, panel health and fresh proxy access independently.
 
-An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. Uncertain or deferred user changes hold a live replacement until they settle. A definite credential rejection allows the save to proceed. After a child crash, an unreadable or invalid disk configuration triggers replay against the last working in-memory generation.
+An empty restart reloads the current file from disk. A nonempty panel edit checks for an intervening external edit before replacing the file. If an externally written config is invalid, the editor's bytes stay on disk and the last working generation stays active. Uncertain or deferred user changes hold a config save until they settle. An empty restart, or a save whose config equals the active one apart from formatting and comments, skips that check, because a frozen Xray can never settle them and the new process has no dynamic accounts. A definite credential rejection allows the save to proceed. After a child crash, an unreadable or invalid disk configuration triggers replay against the last working in-memory generation.
 
 Config reads show the source currently on disk. After an external edit, fetch the file again before saving a correction from the panel. Xray resolves relative certificate and log paths from the node process’s working directory. Go’s `DEBUG` setting controls logging verbosity.
 

@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"marzgo/internal/gen/panelpb"
+	"marzgo/internal/service/discovery"
 )
 
 func (s *Server) checkName(name string) error {
@@ -35,9 +37,11 @@ func (s *Server) RestartBackend(ctx context.Context, req *panelpb.RestartBackend
 	if err := s.checkName(req.GetBackendName()); err != nil {
 		return nil, err
 	}
-	err := s.users.Restart(ctx, s.ctx, s.backend.Running, func(lifetime context.Context, replay func([]string) error) error {
+	config := req.GetConfig().GetConfiguration()
+	plain := func() bool { return config == "" || sameConfig(config, s.backend.Config()) }
+	err := s.users.Restart(ctx, s.ctx, s.backend.Running, plain, func(lifetime context.Context, replay func([]string) error) error {
 		defer s.notifyRestart()
-		return s.backend.Restart(lifetime, req.GetConfig().GetConfiguration(), replay)
+		return s.backend.Restart(lifetime, config, replay)
 	})
 	if err != nil {
 		slog.Warn("Backend restart failed", "error", err)
@@ -51,6 +55,17 @@ func (s *Server) RestartBackend(ctx context.Context, req *panelpb.RestartBackend
 	}
 	return &panelpb.Empty{}, nil
 }
+
+// sameConfig ignores formatting and comments: the dashboard has no restart
+// button, and its Save sends the whole config with its own indentation.
+func sameConfig(a, b string) bool {
+	x, errX := discovery.DecodeSource([]byte(a))
+	y, errY := discovery.DecodeSource([]byte(b))
+	return errX == nil && errY == nil && reflect.DeepEqual(x, y)
+}
+
+// The watchers wait for user changes to settle before replacing a live Xray.
+func notPlain() bool { return false }
 
 func (s *Server) GetBackendStats(_ context.Context, req *panelpb.Backend) (*panelpb.BackendStats, error) {
 	if err := s.checkName(req.GetName()); err != nil {
@@ -82,10 +97,15 @@ func (s *Server) WatchBackend(autoRestart bool, interval time.Duration, health f
 	s.retries.Go(func() {
 		delay := interval
 		var retry <-chan time.Time
+		wasRunning := false
 		for {
 			exited := s.backend.Exited()
 			running := s.backend.Running()
 			health(running)
+			if wasRunning && !running {
+				slog.Warn("Xray stopped running")
+			}
+			wasRunning = running
 			if running {
 				delay, retry = interval, nil
 			} else {
@@ -104,7 +124,7 @@ func (s *Server) WatchBackend(autoRestart bool, interval time.Duration, health f
 				continue
 			case <-retry:
 			}
-			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
+			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, notPlain, func(ctx context.Context, replay func([]string) error) error {
 				if s.backend.Running() {
 					return nil
 				}
@@ -131,7 +151,7 @@ func (s *Server) WatchCertificates(interval time.Duration) {
 			if !s.backend.Running() || !s.backend.CertificatesChanged() {
 				continue
 			}
-			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, func(ctx context.Context, replay func([]string) error) error {
+			err := s.users.Restart(s.ctx, s.ctx, s.backend.Running, notPlain, func(ctx context.Context, replay func([]string) error) error {
 				if !s.backend.Running() || !s.backend.CertificatesChanged() {
 					return nil
 				}

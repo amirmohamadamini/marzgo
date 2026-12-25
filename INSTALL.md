@@ -140,7 +140,7 @@ This replaces a running `dawsh/marznode` container and keeps the same panel entr
 ```sh
 old_container=marznode-marznode-1
 docker inspect -f '{{json .Config.Env}}' "$old_container"; docker inspect -f '{{json .Mounts}}' "$old_container"
-old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$old_container"); echo "restart=$old_restart"
+old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' "$old_container"); echo "restart=$old_restart"
 ```
 
 Note `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any `XRAY_VLESS_REALITY_FLOW` from the output.
@@ -415,7 +415,29 @@ If your checkout already uses Compose project `marzgo-go`, complete [steps 1–2
 | --- | --- |
 | Node stays disconnected in the panel | Port 5566 open to the panel? `client.pem` is the full panel certificate? Backend set to `grpclib`? |
 | `-check` fails | Read the error line. Usually a bad JSON config, a missing file or a file the node user can't read. |
+| `Xray config test: exit status N` | [Show the reason](#show-why-xray-rejects-a-config) on the node. |
+| `Xray exited before API readiness` | Read the `Xray output before startup exit` lines just above it in the node log, for example `address already in use`. |
 | Node healthy but clients can't connect | Host address in the panel, proxy port open in the firewall, and the port in the Xray config all match? |
 | See the logs | Docker: `cd /opt/marzgo && docker compose logs --tail=100 marznode` · No Docker: `journalctl -u marzgo -n 100 --no-pager` |
+
+### Show why Xray rejects a config
+
+The node log and the panel show only the exit status, because Xray's message can quote your config. To see the message, test the saved file on the node.
+
+> ⚠️ The output may contain keys, passwords or other config values. Don't post it publicly.
+
+**With Docker:**
+
+```sh
+cd /opt/marzgo && docker compose run --rm --no-deps -e XRAY_LOCATION_ASSET=/usr/local/lib/xray --entrypoint xray marznode run -test -config /var/lib/marznode/xray_config.json
+```
+
+**Without Docker:** after a migration (section D), use `/var/lib/marzgo/xray_config.json`.
+
+```sh
+cd /etc/marzgo && runuser -u marzgo -- env XRAY_LOCATION_ASSET=/usr/local/share/xray /usr/local/bin/xray run -test -config /var/lib/marznode/xray_config.json
+```
+
+A config that the panel failed to save is not in that file. To test it, put it in a separate `.json` file in the same folder, readable by the node user, and give that path instead.
 
 More detail: [Settings](OPERATIONS.md#compose-settings) · [Xray config and subscriptions](OPERATIONS.md#xray-configuration-and-subscriptions)

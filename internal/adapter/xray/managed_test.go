@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +44,84 @@ func TestManagedReadiness(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "launched")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The reason for a failed start is only in Xray's own output. It belongs in
+// the node log and must stay out of the error, which can reach an RPC.
+func TestStartupExitLogsXrayOutput(t *testing.T) {
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "xray")
+	script := `#!/bin/sh
+cat >/dev/null
+[ "$2" = -test ] && exit 0
+exec >&2 # One pipe keeps the lines in order.
+seq -f 'line %g.' 30
+echo "address already in use"
+exit 255
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "core.json")
+	if err := os.WriteFile(path, []byte(`{"inbounds":[{"protocol":"vless","tag":"vpn","port":50123,"settings":{"decryption":"none"}}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := StartManaged(t.Context(), binary, path, filepath.Join(dir, "api.sock"), "plain", "")
+	if err == nil {
+		m.Close()
+		t.Fatal("started an Xray that exited")
+	}
+	if !strings.Contains(err.Error(), "exit status 255") || strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("startup error: %v", err)
+	}
+	logged := output.String()
+	if !strings.Contains(logged, "address already in use") {
+		t.Fatalf("node log lacks the exit reason: %q", logged)
+	}
+	if lines := strings.Count(logged, "\n"); lines != 20 || strings.Contains(logged, "line 10.") {
+		t.Fatalf("logged %d lines, want the last 20: %q", lines, logged)
+	}
+}
+
+// The log tail spans process replacements. A failed start must not report
+// lines of the process before it, which can be client access logs.
+func TestStartupExitLogsOnlyTheFailedProcess(t *testing.T) {
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "xray")
+	script := `#!/bin/sh
+exec >&2
+if mkdir "$0.started"; then
+	seq -f 'previous process line %g' 120
+else
+	echo "address already in use"
+fi 2>/dev/null
+exit 255
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := &Managed{binary: binary, address: filepath.Join(dir, "api.sock")}
+	var err error
+	if m.Client, err = New("unix://"+m.address, "plain", nil); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.launch(t.Context(), nil); err == nil || !strings.Contains(output.String(), "previous process line 120") {
+		t.Fatalf("first process: err=%v log=%q", err, output.String())
+	}
+	output.Reset()
+	if err := m.launch(t.Context(), nil); err == nil {
+		t.Fatal("started an Xray that exited")
+	}
+	if logged := output.String(); !strings.Contains(logged, "address already in use") || strings.Contains(logged, "previous process") {
+		t.Fatalf("want only the failed process's output: %q", logged)
 	}
 }
 

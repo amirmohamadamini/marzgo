@@ -39,7 +39,7 @@ The script attempts rollback if startup fails, the container exits or restarts, 
 sudo python3 /opt/marzgo/scripts/migrate --rollback
 ```
 
-If the switch is interrupted after the rollback command appears, check which container is running and use the same rollback command to restore Python. If rollback fails, keep `/opt/marzgo/rollback.json`, correct the reported problem and retry. A completed rollback keeps the staged directories. Inspect them before planning another migration. Protect the backup because it contains Docker environment settings and may contain private keys.
+A dropped SSH session does not interrupt the switch: the script finishes it, or restores Python if Marzgo fails to start. Reconnect after about 30 seconds and check `docker ps`. If the script is killed another way after the rollback command appears, check which container is running and use the same rollback command to restore Python. If rollback fails, keep `/opt/marzgo/rollback.json`, correct the reported problem and retry. A completed rollback keeps the staged directories. Inspect them before planning another migration. Protect the backup because it contains Docker environment settings and may contain private keys.
 
 The manual procedure below remains available for custom deployments or when you need to perform each step yourself.
 

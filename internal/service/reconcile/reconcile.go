@@ -20,6 +20,10 @@ var (
 	ErrNotFound  = errors.New("backend account does not exist")
 )
 
+// restoreLimit bounds how long one user restore after a process replacement
+// holds the lock. A working Xray restores 10,000 users in a few seconds.
+const restoreLimit = 30 * time.Second
+
 type Backend interface {
 	Add(context.Context, domain.User, string) error
 	Remove(context.Context, domain.User, string) error
@@ -146,13 +150,18 @@ func (r *Reconciler) setTarget(user domain.User) {
 // Restart serializes process replacement with every user mutation and retry.
 // The request controls admission. Once admitted, replacement and rollback
 // run under the service lifetime even if the panel disconnects.
-func (r *Reconciler) Restart(request, lifetime context.Context, running func() bool, replace func(context.Context, func([]string) error) error) error {
+// plain reports whether the restart keeps the running config. Unresolved
+// changes must not block such a restart, because a frozen backend can never
+// settle them. The new process has no dynamic accounts, and replay restores
+// users from their saved intent.
+func (r *Reconciler) Restart(request, lifetime context.Context, running, plain func() bool, replace func(context.Context, func([]string) error) error) error {
 	if err := r.lock(request); err != nil {
 		return err
 	}
 	defer r.unlock()
-	// A lost reply or a deferred change must settle before replacing a live backend.
-	if running() {
+	// A lost reply or a deferred change must settle before a new config
+	// replaces a live backend.
+	if running() && !plain() {
 		for id, state := range r.users {
 			_, pending := r.deferred[id]
 			if pending || slices.ContainsFunc(state.members, func(m membership) bool { return m.uncertain }) {
@@ -165,6 +174,10 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 	previous := r.users
 	oldKnown := r.known
 	err := replace(lifetime, func(tags []string) error {
+		// Users that are still unresolved at the limit go to the retry worker.
+		// Reaching it with confirmed users left fails the replacement.
+		restore, cancel := context.WithTimeout(lifetime, restoreLimit)
+		defer cancel()
 		r.known = make(map[string]struct{}, len(tags))
 		for _, tag := range tags {
 			r.known[tag] = struct{}{}
@@ -203,7 +216,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 			confirmed = append(confirmed, id)
 		}
 		slices.Sort(confirmed)
-		if err := r.replay(lifetime, confirmed, true); err != nil {
+		if err := r.replay(restore, confirmed, true); err != nil {
 			return err
 		}
 		for _, want := range partial {
@@ -212,7 +225,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 		// During replacement, an already-rejected credential must
 		// not keep other users offline. Preserve its intent for correction.
 		slices.Sort(unresolved)
-		if err := r.apply(lifetime, unresolved); err != nil {
+		if err := r.replay(restore, unresolved, false); err != nil {
 			slog.Warn("Unresolved user after Xray replacement", "error", err)
 		}
 		return lifetime.Err()
@@ -321,7 +334,11 @@ func (r *Reconciler) RunRetries(ctx context.Context) {
 			if r.lock(ctx) != nil {
 				return
 			}
-			err := r.apply(ctx, slices.Sorted(maps.Keys(r.deferred)))
+			// Every call to a frozen backend times out. Release the lock after
+			// a while so panel updates and restarts can run between passes.
+			pass, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := r.apply(pass, slices.Sorted(maps.Keys(r.deferred)))
+			cancel()
 			pending := len(r.deferred) > 0
 			// This pass accounted for every wake sent before releasing the lock.
 			select {
@@ -419,6 +436,8 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 		}
 	}
 
+	// One inbound's rejection must not cost the user the others.
+	var rejected error
 	for _, tag := range want.Tags {
 		if slices.ContainsFunc(state.members, func(m membership) bool { return m.tag == tag }) {
 			continue
@@ -427,14 +446,17 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 			return err
 		}
 		err := r.backend.Add(ctx, want, tag)
-		if err != nil && !IsUncertain(err) {
-			return fmt.Errorf("add to %q: %w", tag, err)
+		if err != nil {
+			rejected = errors.Join(rejected, fmt.Errorf("add to %q: %w", tag, err))
+			if !IsUncertain(err) {
+				continue
+			}
 		}
 		m := membership{tag: tag, user: want, uncertain: err != nil}
 		state.members = append(state.members, m)
 		if err != nil {
-			return fmt.Errorf("add to %q: %w", tag, err)
+			return rejected
 		}
 	}
-	return nil
+	return rejected
 }

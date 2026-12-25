@@ -26,6 +26,7 @@ func (b *lifecycleBackend) StreamLogs(ctx context.Context, include bool, send fu
 
 func (*lifecycleBackend) Inventory() *panelpb.Backend { return inventory()[0] }
 func (*lifecycleBackend) ReadConfig() (string, error) { return "{\n}\n", nil }
+func (*lifecycleBackend) Config() string              { return "{\"log\": {}, // comment\n\"inbounds\": []}" }
 func (*lifecycleBackend) Running() bool               { return true }
 func (b *lifecycleBackend) Restart(ctx context.Context, cfg string, replay func([]string) error) error {
 	return b.restart(ctx, cfg, replay)
@@ -169,7 +170,7 @@ func TestUncertainUserKeepsServingGeneration(t *testing.T) {
 		calls++
 		return replay([]string{"one"})
 	}
-	req := &panelpb.RestartBackendRequest{BackendName: "xray"}
+	req := &panelpb.RestartBackendRequest{BackendName: "xray", Config: &panelpb.BackendConfig{Configuration: "candidate"}}
 	if response, err := s.RestartBackend(ctx, req); response != nil || status.Code(err) != codes.Unknown || calls != 0 {
 		t.Fatalf("unresolved user permitted replacing serving backend: response=%v err=%v calls=%d", response, err, calls)
 	}
@@ -180,6 +181,53 @@ func TestUncertainUserKeepsServingGeneration(t *testing.T) {
 	}
 	if _, err := s.RestartBackend(ctx, req); err != nil || calls != 1 || !slices.Equal(b.adds, []uint32{1, 2, 1}) {
 		t.Fatalf("corrected snapshot restart err=%v calls=%d adds=%v", err, calls, b.adds)
+	}
+}
+
+// The restart button must work when Xray is alive but no longer answers.
+// The dashboard has no such button: it can only save the full config, which it
+// reformats first.
+func TestPlainRestartResolvesUncertainUsers(t *testing.T) {
+	for _, config := range []string{"", "{\n    \"inbounds\": [],\n    \"log\": {}\n}"} {
+		t.Run(config, func(t *testing.T) { testPlainRestart(t, config) })
+	}
+}
+
+func testPlainRestart(t *testing.T, unchanged string) {
+	b := &lifecycleBackend{testBackend: testBackend{fail: map[uint32]error{2: reconcile.ErrUncertain, 3: reconcile.ErrUncertain}}}
+	s, err := New(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	users := []*panelpb.UserData{user(1, "one"), user(2, "one"), user(3, "one")}
+	if _, err := s.RepopulateUsers(ctx, &panelpb.UsersData{UsersData: users}); err == nil {
+		t.Fatal("lost acknowledgement was swallowed")
+	}
+	b.restart = func(_ context.Context, config string, replay func([]string) error) error {
+		if config != unchanged {
+			t.Fatalf("unexpected config %q", config)
+		}
+		b.adds, b.fail = nil, nil // A new process answers and has no dynamic accounts.
+		return replay([]string{"one"})
+	}
+	edited := &panelpb.RestartBackendRequest{BackendName: "xray", Config: &panelpb.BackendConfig{Configuration: `{"log": {}, "inbounds": [{}]}`}}
+	if _, err := s.RestartBackend(ctx, edited); status.Code(err) != codes.Unknown || len(b.adds) != 3 {
+		t.Fatalf("an edited config skipped the unresolved check: err=%v adds=%v", err, b.adds)
+	}
+	same := &panelpb.RestartBackendRequest{BackendName: "xray", Config: &panelpb.BackendConfig{Configuration: unchanged}}
+	if _, err := s.RestartBackend(ctx, same); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.adds, []uint32{1, 2, 3}) {
+		t.Fatalf("restored users %v, want all of them from saved intent", b.adds)
+	}
+	// Every user is settled, so a config save is allowed again.
+	b.restart = func(_ context.Context, _ string, replay func([]string) error) error { return replay([]string{"one"}) }
+	req := &panelpb.RestartBackendRequest{BackendName: "xray", Config: &panelpb.BackendConfig{Configuration: "candidate"}}
+	if _, err := s.RestartBackend(ctx, req); err != nil {
+		t.Fatal(err)
 	}
 }
 

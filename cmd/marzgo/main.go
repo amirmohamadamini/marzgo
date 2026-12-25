@@ -34,6 +34,9 @@ func buildVersion() string {
 }
 
 func main() {
+	// The image's binary has a file capability, so Linux marks the process
+	// secure and Go hides crash stack traces unless the program asks for them.
+	debug.SetTraceback("single")
 	check := flag.Bool("check", false, "validate configuration and TLS without starting the node")
 	showVersion := flag.Bool("version", false, "print the Marzgo version and exit")
 	flag.Parse()

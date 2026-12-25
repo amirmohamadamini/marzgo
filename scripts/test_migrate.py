@@ -2,9 +2,11 @@
 
 import builtins
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -248,6 +250,51 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.migrate(OLD)
         self.assertLess(self.command_index("compose", "up"), self.command_index("rm", NEW_ID))
+        self.command_index("start", OLD_ID)
+        self.assertTrue((self.app / "rolled-back.json").exists())
+
+    def run_with_hangup(self, command, action):
+        """Run action in a child that gets SIGHUP right after a docker command."""
+        calls = self.app.parent / "calls.json"
+
+        def docker(*args):
+            result = self.docker(*args)
+            if args[0] == command:
+                os.kill(os.getpid(), signal.SIGHUP)
+            return result
+
+        child = os.fork()
+        if not child:
+            status = 1
+            try:
+                signal.signal(signal.SIGHUP, signal.SIG_DFL)
+                self.migrate.__globals__["docker"] = docker
+                action()
+                calls.write_text(json.dumps(self.calls))
+                status = 0
+            finally:
+                os._exit(status)
+        status = os.waitpid(child, 0)[1]
+        self.assertFalse(os.WIFSIGNALED(status), f"SIGHUP killed the script after docker {command}")
+        self.assertEqual(status, 0)
+        self.calls = json.loads(calls.read_text())
+
+    # A dropped SSH session sends SIGHUP to the script.
+    def test_hangup_during_stop_completes_switch(self):
+        self.run_with_hangup("stop", lambda: self.migrate(OLD))
+        self.assertLess(self.command_index("stop", OLD_ID), self.command_index("compose", "up"))
+
+    def test_hangup_during_rollback_restores_python(self):
+        self.migrate(OLD)
+        self.calls.clear()
+        self.run_with_hangup("rm", self.migrate.__globals__["rollback"])
+        self.assertLess(self.command_index("rm", NEW_ID), self.command_index("start", OLD_ID))
+
+    def test_rollback_survives_closed_terminal(self):
+        self.fail_up = True
+        with patch.object(sys.stderr, "write", side_effect=OSError("closed terminal")):
+            with self.assertRaises((OSError, subprocess.CalledProcessError)):
+                self.migrate(OLD)
         self.command_index("start", OLD_ID)
         self.assertTrue((self.app / "rolled-back.json").exists())
 
