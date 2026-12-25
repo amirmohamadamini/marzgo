@@ -253,13 +253,13 @@ class MigrationTests(unittest.TestCase):
         self.command_index("start", OLD_ID)
         self.assertTrue((self.app / "rolled-back.json").exists())
 
-    def test_hangup_during_stop_completes_switch(self):
-        # A dropped SSH session sends SIGHUP to the whole process group.
+    def run_with_hangup(self, command, action):
+        """Run action in a child that gets SIGHUP right after a docker command."""
         calls = self.app.parent / "calls.json"
 
         def docker(*args):
             result = self.docker(*args)
-            if args[0] == "stop":
+            if args[0] == command:
                 os.kill(os.getpid(), signal.SIGHUP)
             return result
 
@@ -269,16 +269,26 @@ class MigrationTests(unittest.TestCase):
             try:
                 signal.signal(signal.SIGHUP, signal.SIG_DFL)
                 self.migrate.__globals__["docker"] = docker
-                self.migrate(OLD)
+                action()
                 calls.write_text(json.dumps(self.calls))
                 status = 0
             finally:
                 os._exit(status)
         status = os.waitpid(child, 0)[1]
-        self.assertFalse(os.WIFSIGNALED(status), "SIGHUP killed the switch after stopping Python")
+        self.assertFalse(os.WIFSIGNALED(status), f"SIGHUP killed the script after docker {command}")
         self.assertEqual(status, 0)
         self.calls = json.loads(calls.read_text())
+
+    # A dropped SSH session sends SIGHUP to the script.
+    def test_hangup_during_stop_completes_switch(self):
+        self.run_with_hangup("stop", lambda: self.migrate(OLD))
         self.assertLess(self.command_index("stop", OLD_ID), self.command_index("compose", "up"))
+
+    def test_hangup_during_rollback_restores_python(self):
+        self.migrate(OLD)
+        self.calls.clear()
+        self.run_with_hangup("rm", self.migrate.__globals__["rollback"])
+        self.assertLess(self.command_index("rm", NEW_ID), self.command_index("start", OLD_ID))
 
     def test_rollback_survives_closed_terminal(self):
         self.fail_up = True

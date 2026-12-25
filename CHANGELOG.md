@@ -8,7 +8,7 @@ To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y
 
 This release fixes recovery problems found in an audit of the node.
 
-- Migration: a dropped SSH session no longer leaves both nodes stopped. The script finishes the switch, or restores the Python node if Marzgo does not start.
+- Migration: a dropped SSH session no longer leaves both nodes stopped. The script finishes the switch, or restores the Python node if Marzgo does not start. `--rollback` also finishes after a dropped session.
 - Logs the last 20 lines of Xray's output when Xray exits at startup, without lines from the process before it, and one warning when a running Xray stops. [INSTALL.md](INSTALL.md#show-why-xray-rejects-a-config) shows how to see why a config test fails.
 - Keeps serving a panel that resynced after a silent network drop. The late end of its old connection no longer triggers the 13-second refusal.
 - Limits each membership retry pass to five seconds, so an Xray that stops answering no longer blocks panel updates for hours. Pressing **Save** on an unchanged config now restarts such an Xray. Saves with edits still wait for pending user changes. See [OPERATIONS.md](OPERATIONS.md#xray-runs-but-does-not-answer).

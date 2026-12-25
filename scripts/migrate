@@ -47,6 +47,8 @@ def image_id():
 
 
 def rollback():
+    # A dropped SSH session must not stop this between removing Marzgo and starting Python.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     state = APP / "rollback.json"
     old, policy = json.loads(state.read_text())
     inspect(old)
