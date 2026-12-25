@@ -212,7 +212,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running func() b
 		// During replacement, an already-rejected credential must
 		// not keep other users offline. Preserve its intent for correction.
 		slices.Sort(unresolved)
-		if err := r.apply(lifetime, unresolved); err != nil {
+		if err := r.replay(lifetime, unresolved, false); err != nil {
 			slog.Warn("Unresolved user after Xray replacement", "error", err)
 		}
 		return lifetime.Err()
