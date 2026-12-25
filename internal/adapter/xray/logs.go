@@ -17,10 +17,11 @@ const (
 )
 
 type processLogs struct {
-	mu      sync.Mutex
-	tail    []string
-	readers map[chan string]struct{}
-	closed  bool
+	mu        sync.Mutex
+	tail      []string
+	published int // lines ever published, including those dropped from the tail
+	readers   map[chan string]struct{}
+	closed    bool
 }
 
 func (l *processLogs) publish(line string) {
@@ -31,6 +32,7 @@ func (l *processLogs) publish(line string) {
 		l.tail = l.tail[1:]
 	}
 	l.tail = append(l.tail, line)
+	l.published++
 	for ch := range l.readers {
 		select {
 		case ch <- line:
@@ -39,12 +41,19 @@ func (l *processLogs) publish(line string) {
 	}
 }
 
-// last returns up to n of the most recent nonempty lines.
-func (l *processLogs) last(n int) []string {
+func (l *processLogs) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.published
+}
+
+// last returns up to n of the most recent nonempty lines published after the
+// given count.
+func (l *processLogs) last(n, after int) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var lines []string
-	for _, line := range l.tail {
+	for _, line := range l.tail[max(0, len(l.tail)-(l.published-after)):] {
 		if line = strings.TrimSpace(line); line != "" {
 			lines = append(lines, line)
 		}

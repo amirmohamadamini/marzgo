@@ -198,6 +198,8 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 	}
 	cmd := exec.Command(m.binary, "run", "-config", "stdin:")
 	cmd.Stdin = bytes.NewReader(cfg)
+	// The previous child's pipes are drained, so every later line is this one's.
+	previous := m.logs.count()
 	done, err := m.logs.startManaged(cmd)
 	if err != nil {
 		return err
@@ -220,7 +222,7 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 		case <-done:
 			// The reason is only in Xray's output. Keep it in the node log:
 			// the returned error can reach the panel.
-			for _, line := range m.logs.last(20) {
+			for _, line := range m.logs.last(20, previous) {
 				slog.Error("Xray output before startup exit", "line", line)
 			}
 			return fmt.Errorf("Xray exited before API readiness (%v)", cmd.ProcessState)

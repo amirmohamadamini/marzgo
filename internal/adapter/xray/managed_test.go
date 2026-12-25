@@ -87,6 +87,44 @@ exit 255
 	}
 }
 
+// The log tail spans process replacements. A failed start must not report
+// lines of the process before it, which can be client access logs.
+func TestStartupExitLogsOnlyTheFailedProcess(t *testing.T) {
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "xray")
+	script := `#!/bin/sh
+exec >&2
+if mkdir "$0.started"; then
+	seq -f 'previous process line %g' 120
+else
+	echo "address already in use"
+fi 2>/dev/null
+exit 255
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := &Managed{binary: binary, address: filepath.Join(dir, "api.sock")}
+	var err error
+	if m.Client, err = New("unix://"+m.address, "plain", nil); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.launch(t.Context(), nil); err == nil || !strings.Contains(output.String(), "previous process line 120") {
+		t.Fatalf("first process: err=%v log=%q", err, output.String())
+	}
+	output.Reset()
+	if err := m.launch(t.Context(), nil); err == nil {
+		t.Fatal("started an Xray that exited")
+	}
+	if logged := output.String(); !strings.Contains(logged, "address already in use") || strings.Contains(logged, "previous process") {
+		t.Fatalf("want only the failed process's output: %q", logged)
+	}
+}
+
 func TestStageSource(t *testing.T) {
 	dir := t.TempDir()
 	appFile := filepath.Join(dir, "core.json")
