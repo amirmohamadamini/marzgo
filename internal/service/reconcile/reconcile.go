@@ -24,6 +24,13 @@ var (
 // holds the lock. A working Xray restores 10,000 users in a few seconds.
 const restoreLimit = 30 * time.Second
 
+// Xray runs every call in its own goroutine, and a timed-out Add never checks
+// its deadline. It can still install the account after Xray answered a later
+// Remove with "not found", so a second Remove follows after settleDelay.
+const settleDelay = time.Second
+
+var errAddUnsettled = fmt.Errorf("%w: a lost add may still take effect", ErrUncertain)
+
 type Backend interface {
 	Add(context.Context, domain.User, string) error
 	Remove(context.Context, domain.User, string) error
@@ -33,6 +40,8 @@ type membership struct {
 	tag       string
 	user      domain.User
 	uncertain bool
+	lostAdd   bool      // the reply to Add was lost
+	missingAt time.Time // when the backend first denied having a lost Add
 }
 
 func (m membership) matches(want domain.User) bool {
@@ -52,6 +61,7 @@ type Reconciler struct {
 	users    map[uint32]*userState
 	deferred map[uint32]struct{}
 	wake     chan struct{}
+	order    order
 }
 
 // New starts with no dynamically installed accounts.
@@ -81,9 +91,11 @@ func (r *Reconciler) lock(ctx context.Context) error {
 
 func (r *Reconciler) unlock() { <-r.gate }
 
-// ApplySnapshot replaces controller intent after validating the entire input.
+// Apply replaces controller intent after validating the entire input.
 // Each user is attempted once, including omitted users with uncertain accounts.
-func (r *Reconciler) ApplySnapshot(ctx context.Context, users []domain.User) error {
+// Users updated since the upload began keep that newer state.
+func (u *Upload) Apply(ctx context.Context, users []domain.User) error {
+	r := u.r
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
@@ -92,11 +104,17 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []domain.User) err
 	if err != nil {
 		return err
 	}
+	if !r.order.admitSnapshot(u) {
+		return ErrSuperseded
+	}
 
 	seen := make(map[uint32]bool, len(targets))
 	ids := make([]uint32, 0, len(targets))
 	var fresh []uint32
 	for _, target := range targets {
+		if r.order.updatedAfter(u, target.ID) {
+			continue
+		}
 		r.setTarget(target)
 		seen[target.ID] = true
 		state := r.users[target.ID]
@@ -108,7 +126,7 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []domain.User) err
 	}
 	var omitted []uint32
 	for id, state := range r.users {
-		if !seen[id] {
+		if !seen[id] && !r.order.updatedAfter(u, id) {
 			state.want.Tags = nil
 			state.dirty = true
 			omitted = append(omitted, id)
@@ -120,15 +138,20 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []domain.User) err
 	return errors.Join(existingErr, freshErr)
 }
 
-// Update changes a single user's desired credentials and inbound tags.
+// UpdateAt changes a single user's desired credentials and inbound tags.
+// received orders the update against snapshots. One that waited here while a
+// newer snapshot was applied is already part of that snapshot.
 // An empty tag list revokes every membership for that ID. Unknown tags are
 // dropped, as Restart drops retired ones, so that they cannot hold back the
 // rest of the update: it may revoke a key or an inbound.
-func (r *Reconciler) Update(ctx context.Context, user domain.User) error {
+func (r *Reconciler) UpdateAt(ctx context.Context, user domain.User, received uint64) error {
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
+	if !r.order.admitUpdate(user.ID, received) {
+		return nil
+	}
 	var unknown []string
 	user.Tags = slices.DeleteFunc(slices.Clone(user.Tags), func(tag string) bool {
 		_, keep := r.known[tag]
@@ -362,6 +385,9 @@ func (r *Reconciler) RunRetries(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("Backend membership retry failed", "error", err)
 			}
+			if errors.Is(err, errAddUnsettled) {
+				delay = settleDelay / 2 // Xray answers again, so retry after settleDelay.
+			}
 			if !pending {
 				break
 			}
@@ -418,12 +444,20 @@ func IsUncertain(err error) bool {
 }
 
 // remove forgets a membership only after the backend confirms its absence.
+// It returns errAddUnsettled while a lost Add still needs a later Remove.
 func (r *Reconciler) remove(ctx context.Context, state *userState, i int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	m := &state.members[i]
+	if !m.missingAt.IsZero() && time.Since(m.missingAt) < settleDelay {
+		return errAddUnsettled
+	}
 	err := r.backend.Remove(ctx, m.user, m.tag)
+	if m.lostAdd && m.missingAt.IsZero() && errors.Is(err, ErrNotFound) {
+		m.missingAt = time.Now()
+		return errAddUnsettled
+	}
 	if err != nil && !(m.uncertain && errors.Is(err, ErrNotFound)) {
 		if IsUncertain(err) {
 			m.uncertain = true
@@ -438,19 +472,22 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 	want := state.want
 	// Retire obsolete and uncertain memberships before adding. Shadowsocks
 	// accepts duplicate adds for an email, then removes only one at a time.
+	// One inbound's unsettled or rejected add must not cost the user the others.
+	var rejected error
 	for i := 0; i < len(state.members); {
 		m := state.members[i]
 		if m.matches(want) {
 			i++
 			continue
 		}
-		if err := r.remove(ctx, state, i); err != nil {
+		if err := r.remove(ctx, state, i); errors.Is(err, errAddUnsettled) {
+			rejected = err
+			i++
+		} else if err != nil {
 			return err
 		}
 	}
 
-	// One inbound's rejection must not cost the user the others.
-	var rejected error
 	for _, tag := range want.Tags {
 		if slices.ContainsFunc(state.members, func(m membership) bool { return m.tag == tag }) {
 			continue
@@ -465,7 +502,7 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 				continue
 			}
 		}
-		m := membership{tag: tag, user: want, uncertain: err != nil}
+		m := membership{tag: tag, user: want, uncertain: err != nil, lostAdd: err != nil}
 		state.members = append(state.members, m)
 		if err != nil {
 			return rejected

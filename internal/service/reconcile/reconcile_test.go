@@ -206,10 +206,24 @@ func TestLostAddReplyRetainsPartialProgressAndRetriesHealthyUsersIndependently(t
 func TestUncertainFirstAddRevokedOrReplaced(t *testing.T) {
 	for _, next := range []string{"omit", "rename", "rotate"} {
 		for _, applied := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/applied=%t", next, applied), func(t *testing.T) {
+			run := func(t *testing.T) {
 				ctx := context.Background()
 				r, b, u := fixture()
 				u.Tags = []string{"one"}
+				// An add that Xray does not know yet needs a second removal.
+				settle := func(err error, calls ...string) {
+					t.Helper()
+					if !applied {
+						if !errors.Is(err, ErrUncertain) {
+							t.Fatalf("forgot a lost add after one reply: %v", err)
+						}
+						requireCalls(t, b, calls[0])
+						time.Sleep(settleDelay)
+						err = r.Retry(ctx)
+					}
+					requireOK(t, err)
+					requireCalls(t, b, calls...)
+				}
 				lost := func(verb, tag string) error { return ErrUncertain }
 				if applied {
 					b.after = lost
@@ -223,10 +237,9 @@ func TestUncertainFirstAddRevokedOrReplaced(t *testing.T) {
 				b.calls = nil
 				switch next {
 				case "omit":
-					requireOK(t, r.ApplySnapshot(ctx, nil))
-					requireCalls(t, b, "remove 5.anna one")
-					if len(b.accounts) != 0 {
-						t.Fatal(b.accounts)
+					settle(r.ApplySnapshot(ctx, nil), "remove 5.anna one")
+					if len(b.accounts) != 0 || len(r.users) != 0 {
+						t.Fatal(b.accounts, r.users)
 					}
 				case "rename", "rotate":
 					if next == "rename" {
@@ -234,15 +247,111 @@ func TestUncertainFirstAddRevokedOrReplaced(t *testing.T) {
 					} else {
 						u.Key = "rotated"
 					}
-					requireOK(t, r.Update(ctx, u))
-					requireCalls(t, b, "remove 5.anna one", "add 5."+u.Username+" one")
+					settle(r.Update(ctx, u), "remove 5.anna one", "add 5."+u.Username+" one")
 					if want := (map[account]string{{"one", u.Username, u.ID}: u.Key}); !reflect.DeepEqual(b.accounts, want) {
 						t.Fatalf("installed %v, want %v", b.accounts, want)
 					}
 				}
-			})
+			}
+			t.Run(fmt.Sprintf("%s/applied=%t", next, applied), func(t *testing.T) { synctest.Test(t, run) })
 		}
 	}
+}
+
+// Xray can answer "not found" to a Remove and still run the timed-out Add
+// before it. The revoked user must not stay installed.
+func TestLostAddThatRunsAfterRemoveIsRevoked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, b, u := fixture()
+		u.Tags = []string{"one"}
+		worker, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.RunRetries(worker)
+		}()
+		defer func() { stop(); <-done }()
+
+		b.before = func(string, string) error { return ErrUncertain }
+		if err := r.Update(t.Context(), u); !errors.Is(err, ErrUncertain) {
+			t.Fatal(err)
+		}
+		b.before = nil
+		revoked := domain.User{ID: u.ID, Username: u.Username}
+		if err := r.Update(t.Context(), revoked); !errors.Is(err, ErrUncertain) {
+			t.Errorf("revocation confirmed after one reply: %v", err)
+		}
+		// Another revocation right away is too early to settle it.
+		if err := r.Update(t.Context(), revoked); !errors.Is(err, ErrUncertain) {
+			t.Errorf("revocation confirmed without a delay: %v", err)
+		}
+		requireCalls(t, b, "add 5.anna one", "remove 5.anna one")
+		b.mu.Lock()
+		b.accounts[account{"one", u.Username, u.ID}] = u.Key // The lost add runs now.
+		b.mu.Unlock()
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(b.accounts) != 0 || len(r.users) != 0 {
+			t.Fatalf("revoked user is still installed: %v", b.accounts)
+		}
+	})
+}
+
+// A long outage stretches the retry delay to 30 seconds. Once Xray answers, the
+// second Remove must follow soon, because the user is offline until then.
+func TestLostAddSettlesSoonAfterOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, b, u := fixture()
+		u.Tags = []string{"one"}
+		b.before = func(string, string) error { return ErrUncertain }
+		if err := r.Update(t.Context(), u); !errors.Is(err, ErrUncertain) {
+			t.Fatal(err)
+		}
+		worker, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.RunRetries(worker)
+		}()
+		defer func() { stop(); <-done }()
+		time.Sleep(5 * time.Minute)
+		var answered time.Time
+		b.mu.Lock()
+		b.before = func(verb, _ string) error {
+			if answered.IsZero() {
+				answered = time.Now()
+			}
+			if verb == "add" && time.Since(answered) > 2*settleDelay {
+				t.Errorf("user restored %v after Xray answered", time.Since(answered))
+			}
+			return nil
+		}
+		b.mu.Unlock()
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		if len(b.accounts) != 1 {
+			t.Fatalf("user was not restored: %v", b.accounts)
+		}
+	})
+}
+
+// Waiting for a lost add on one inbound must not delay the others.
+func TestLostAddDoesNotDelayOtherTags(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, b, u := fixture()
+		b.before = func(string, string) error { return ErrUncertain }
+		if err := r.Update(t.Context(), u); !errors.Is(err, ErrUncertain) {
+			t.Fatal(err)
+		}
+		b.before, b.calls = nil, nil
+		if err := r.Retry(t.Context()); !errors.Is(err, ErrUncertain) {
+			t.Fatal(err)
+		}
+		requireCalls(t, b, "remove 5.anna one", "add 5.anna two")
+		time.Sleep(settleDelay)
+		requireOK(t, r.Retry(t.Context()))
+		requireCalls(t, b, "remove 5.anna one", "add 5.anna one")
+	})
 }
 
 func TestLostRemoveReplyThenReenable(t *testing.T) {

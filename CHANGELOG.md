@@ -22,6 +22,8 @@ This release fixes recovery problems found in an audit of the node.
 - Security: the Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`.
 - Security: the migration script and the manual guides pause the old container while its data is copied, so a compromised container can no longer make root copy other host files. Proxy traffic freezes for that moment. The guides also refuse a server certificate or key that is not a regular file.
 - Security: a user update that names an unknown inbound tag no longer loses its other changes. The node logs and ignores that tag, so a rotated key or a removed inbound takes effect at once.
+- Security: lost or late panel messages can no longer keep or restore a revoked user. A second panel stream does not hide lost updates, waiting updates of an old connection are canceled when the panel resyncs, and a slow user snapshot does not undo changes that arrived during its upload.
+- Security: after a timed-out Xray call to add a user, Marzgo removes that user twice, with a delay, because Xray can still run the late call. Restoring such a user takes a few seconds longer.
 
 ## [0.1.2] - 2026-12-08
 

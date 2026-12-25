@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"marzgo/internal/domain"
 	"marzgo/internal/gen/panelpb"
 )
 
@@ -44,7 +46,12 @@ type sessionPanel struct {
 
 func newSessionPanel(t *testing.T) *sessionPanel {
 	t.Helper()
-	s, err := New(&testBackend{})
+	return newSessionPanelWith(t, &testBackend{})
+}
+
+func newSessionPanelWith(t *testing.T, backend Backend) *sessionPanel {
+	t.Helper()
+	s, err := New(backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,20 +99,63 @@ func (p *sessionPanel) snapshot(client panelpb.MarzServiceClient) {
 	}
 }
 
-func (p *sessionPanel) openStream(client panelpb.MarzServiceClient) {
+func (p *sessionPanel) openStream(client panelpb.MarzServiceClient) panelpb.MarzService_SyncUsersClient {
 	p.Helper()
+	open := p.streams()
 	stream, err := client.SyncUsers(p.ctx)
 	if err != nil {
 		p.Fatal(err)
 	}
-	if err := stream.Send(&panelpb.UserData{User: &panelpb.User{Id: 1, Username: "u"}, Inbounds: []*panelpb.Inbound{{Tag: "one"}}}); err != nil {
+	p.send(stream, user(1, "one"))
+	waitFor(p.T, func() bool { return p.streams() > open })
+	return stream
+}
+
+func (p *sessionPanel) streams() int {
+	p.s.session.mu.Lock()
+	defer p.s.session.mu.Unlock()
+	return len(p.s.session.streams)
+}
+
+func (p *sessionPanel) uploads() int {
+	p.s.session.mu.Lock()
+	defer p.s.session.mu.Unlock()
+	return len(p.s.session.uploads)
+}
+
+func (p *sessionPanel) send(stream panelpb.MarzService_SyncUsersClient, data *panelpb.UserData) {
+	p.Helper()
+	if err := stream.Send(data); err != nil {
 		p.Fatal(err)
 	}
-	waitFor(p.T, func() bool {
-		p.s.session.mu.Lock()
-		defer p.s.session.mu.Unlock()
-		return len(p.s.session.streams) > 0
-	})
+}
+
+// memberBackend records which users are installed.
+type memberBackend struct {
+	testBackend
+	mu    sync.Mutex
+	users map[uint32]bool
+}
+
+func (b *memberBackend) set(id uint32, installed bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.users[id] = installed
+	return nil
+}
+
+func (b *memberBackend) has(id uint32) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.users[id]
+}
+
+func (b *memberBackend) Add(_ context.Context, u domain.User, _ string) error {
+	return b.set(u.ID, true)
+}
+
+func (b *memberBackend) Remove(_ context.Context, u domain.User, _ string) error {
+	return b.set(u.ID, false)
 }
 
 // drop closes a connection and waits until the node ends its SyncUsers stream.
@@ -148,6 +198,127 @@ func TestStreamLostAfterResyncOnSameConnection(t *testing.T) {
 	p.poll(stale, codes.OK)
 	p.clock.Add(staleGrace)
 	p.poll(stale, codes.Unavailable)
+}
+
+// The grpclib panel can open a second stream after it reconnected silently.
+// The updates it wrote to the first stream are still lost.
+func TestSecondStreamDoesNotHideLostUpdates(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("opened after the loss=%t", late), func(t *testing.T) {
+			p := newSessionPanel(t)
+			conn, first := p.dial()
+			p.snapshot(first)
+			p.openStream(first)
+			_, panel := p.dial()
+			if late {
+				p.drop(conn)
+				p.openStream(panel)
+			} else {
+				p.openStream(panel)
+				p.drop(conn)
+			}
+			p.poll(panel, codes.OK)
+			p.clock.Add(staleGrace)
+			p.poll(panel, codes.Unavailable)
+		})
+	}
+}
+
+// An update of a lost connection can still wait for the lock when the panel
+// resyncs on a new connection. It is older than the snapshot.
+func TestResyncCancelsWaitingUpdatesOfOlderConnection(t *testing.T) {
+	b := &memberBackend{users: make(map[uint32]bool)}
+	p := newSessionPanelWith(t, b)
+	_, old := p.dial()
+	stream := p.openStream(old)
+	waitFor(t, func() bool { return b.has(1) })
+
+	// A backend restart holds the lock.
+	locked, release := make(chan struct{}), make(chan struct{})
+	restarted := make(chan error, 1)
+	yes := func() bool { return true }
+	go func() {
+		restarted <- p.s.users.Restart(p.ctx, p.ctx, yes, yes, func(context.Context, func([]string) error) error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	p.send(stream, user(2, "one"))
+
+	_, panel := p.dial()
+	synced := make(chan error, 1)
+	go func() {
+		_, err := panel.RepopulateUsers(p.ctx, &panelpb.UsersData{UsersData: []*panelpb.UserData{user(3, "one")}})
+		synced <- err
+	}()
+	waitFor(t, func() bool { return p.streams() == 0 })
+	close(release)
+	for _, done := range []chan error{restarted, synced} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := false
+	waitFor(t, func() bool {
+		select {
+		case <-p.ended:
+			ended = true
+		default:
+		}
+		return ended || b.has(2)
+	})
+	if b.has(1) || b.has(2) || !b.has(3) {
+		t.Fatalf("installed after resync: %v", b.users)
+	}
+
+	// The stream of the snapshot's own connection stays in use.
+	current := p.openStream(panel)
+	if _, err := panel.RepopulateUsers(p.ctx, &panelpb.UsersData{}); err != nil {
+		t.Fatal(err)
+	}
+	p.send(current, user(4, "one"))
+	waitFor(t, func() bool { return b.has(4) })
+}
+
+// The panel read the snapshot before it changed the users, but the upload is
+// complete only afterwards.
+func TestSlowSnapshotDoesNotUndoNewerUpdates(t *testing.T) {
+	b := &memberBackend{users: make(map[uint32]bool)}
+	p := newSessionPanelWith(t, b)
+	_, older := p.dial()
+	lost := p.openStream(older)
+	conn, panel := p.dial()
+	stream := p.openStream(panel)
+	waitFor(t, func() bool { return b.has(1) })
+
+	upload, err := conn.NewStream(p.ctx, &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return p.uploads() == 1 })
+	p.send(stream, &panelpb.UserData{User: &panelpb.User{Id: 1}})
+	p.send(stream, user(3, "one"))
+	// A connection that the panel gave up delivers only old updates.
+	p.send(lost, user(4, "one"))
+	waitFor(t, func() bool { return !b.has(1) && b.has(3) && b.has(4) })
+
+	if err := upload.SendMsg(&panelpb.UsersData{UsersData: []*panelpb.UserData{user(1, "one"), user(2, "one")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := upload.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if err := upload.RecvMsg(new(panelpb.Empty)); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[uint32]bool{1: false, 2: true, 3: true, 4: false} {
+		if b.has(id) != want {
+			t.Errorf("user %d installed=%t, want %t", id, !want, want)
+		}
+	}
+	waitFor(t, func() bool { return p.uploads() == 0 })
 }
 
 // A grpclib panel reconnects after a short outage without noticing it. It

@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/peer"
+
+	"marzgo/internal/service/reconcile"
 )
 
 // The grpcio panel pings every eight seconds, even without an open call.
@@ -33,18 +35,32 @@ const (
 )
 
 type session struct {
-	now func() time.Time
+	now   func() time.Time
+	users *reconcile.Reconciler
 
 	mu       sync.Mutex
-	streams  map[grpc.ServerStream]string // open SyncUsers streams by peer address
-	detached bool                         // the last SyncUsers stream ended without a resync since
-	pollAt   time.Time                    // first usage poll since detaching
-	until    time.Time                    // connections are refused until then
+	streams  map[grpc.ServerStream]userStream // open SyncUsers streams
+	uploads  map[*reconcile.Upload]string     // unfinished RepopulateUsers calls by peer address
+	detached bool                             // a SyncUsers stream ended without a resync since
+	pollAt   time.Time                        // first usage poll since detaching
+	until    time.Time                        // connections are refused until then
 	conns    map[net.Conn]struct{}
 }
 
-func newSession() *session {
-	return &session{now: time.Now, streams: make(map[grpc.ServerStream]string), conns: make(map[net.Conn]struct{})}
+type userStream struct {
+	address string // of the panel connection
+	opened  uint64
+	cancel  context.CancelFunc
+}
+
+func newSession(users *reconcile.Reconciler) *session {
+	return &session{
+		now:     time.Now,
+		users:   users,
+		streams: make(map[grpc.ServerStream]userStream),
+		uploads: make(map[*reconcile.Upload]string),
+		conns:   make(map[net.Conn]struct{}),
+	}
 }
 
 // peerAddress identifies the panel connection that carries a call.
@@ -55,35 +71,85 @@ func peerAddress(ctx context.Context) string {
 	return ""
 }
 
-func (s *session) openStream(stream grpc.ServerStream) {
+// openStream leaves a detached session detached. The grpclib panel can open a
+// second stream late, and only a snapshot repairs what the first one lost.
+func (s *session) openStream(stream grpc.ServerStream, cancel context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.streams[stream] = peerAddress(stream.Context())
-	s.detached, s.pollAt = false, time.Time{}
+	s.streams[stream] = userStream{peerAddress(stream.Context()), s.users.Received(), cancel}
 }
 
 func (s *session) closeStream(stream grpc.ServerStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.streams[stream]; !ok {
+	closed, ok := s.streams[stream]
+	if !ok {
 		return // The panel already resynced on another connection.
 	}
 	delete(s.streams, stream)
-	if len(s.streams) == 0 {
-		s.detached, s.pollAt = true, time.Time{}
+	for _, open := range s.streams {
+		if open.address == closed.address {
+			return
+		}
 	}
+	// A stream on another connection does not show that nothing was lost here.
+	s.detached, s.pollAt = true, time.Time{}
+}
+
+// supersedes reports whether a snapshot from another connection makes the
+// stream obsolete. The panel gave up older connections before it read the
+// snapshot. A stream that opened during the upload belongs to a newer one.
+func supersedes(upload *reconcile.Upload, from string, stream userStream) bool {
+	return stream.address != from && upload.Follows(stream.opened)
+}
+
+// received returns the receive time of an update just read from the stream.
+// What an obsolete stream still delivers is older than the snapshot that is
+// being uploaded, even if it arrives later.
+func (s *session) received(stream grpc.ServerStream) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	received := s.users.Received()
+	for upload, from := range s.uploads {
+		if supersedes(upload, from, s.streams[stream]) {
+			received = min(received, upload.Before())
+		}
+	}
+	return received
+}
+
+func (s *session) beginUpload(from string) *reconcile.Upload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	upload := s.users.BeginSnapshot()
+	s.uploads[upload] = from
+	return upload
+}
+
+func (s *session) endUpload(upload *reconcile.Upload) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.uploads, upload)
+	upload.End()
 }
 
 // resync records a snapshot attempt. The grpclib panel opens its next
 // SyncUsers stream only with its first update, and a panel that keeps
 // retrying a rejected snapshot already knows it is out of sync. Streams of
-// other connections are obsolete: a lost connection can take 40 seconds to
-// time out, and its end must not count against the resynced panel. A stream
-// on the same connection stays in use.
-func (s *session) resync(from string) {
+// older connections are obsolete: a lost connection can take 40 seconds to
+// time out, and its end must not count against the resynced panel. Their
+// updates that still wait must not run after the snapshot. A stream on the
+// same connection stays in use.
+func (s *session) resync(upload *reconcile.Upload, from string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	maps.DeleteFunc(s.streams, func(_ grpc.ServerStream, address string) bool { return address != from })
+	maps.DeleteFunc(s.streams, func(_ grpc.ServerStream, stream userStream) bool {
+		if !supersedes(upload, from, stream) {
+			return false
+		}
+		stream.cancel()
+		return true
+	})
 	s.detached, s.pollAt = false, time.Time{}
 }
 

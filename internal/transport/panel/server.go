@@ -77,15 +77,16 @@ func New(backend Backend) (*Server, error) {
 		tags[tag] = struct{}{}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	users := reconcile.New(backend, tags)
 	s := &Server{
 		name:             item.GetName(),
-		users:            reconcile.New(backend, tags),
+		users:            users,
 		backend:          backend,
 		ctx:              ctx,
 		usageGate:        make(chan struct{}, 1),
 		backendRestarted: make(chan struct{}, 1),
 		cancel:           cancel,
-		session:          newSession(),
+		session:          newSession(users),
 	}
 	s.retries.Go(func() {
 		s.users.RunRetries(ctx)
@@ -114,8 +115,10 @@ func target(data *panelpb.UserData) domain.User {
 }
 
 func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
-	ctx := stream.Context()
-	s.session.openStream(stream)
+	// A snapshot on a newer connection cancels this stream's updates.
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	s.session.openStream(stream, cancel)
 	defer s.session.closeStream(stream)
 	for {
 		data, err := stream.Recv()
@@ -125,7 +128,7 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 		if err != nil {
 			return err
 		}
-		if err := s.users.Update(ctx, target(data)); err != nil {
+		if err := s.users.UpdateAt(ctx, target(data), s.session.received(stream)); err != nil {
 			if ctx.Err() != nil {
 				return status.FromContextError(ctx.Err()).Err()
 			}
@@ -140,12 +143,17 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 }
 
 func (s *Server) RepopulateUsers(ctx context.Context, data *panelpb.UsersData) (*panelpb.Empty, error) {
-	s.session.resync(peerAddress(ctx))
+	upload, _ := ctx.Value(uploadKey{}).(*reconcile.Upload)
+	if upload == nil { // Not called through GRPCServer.
+		upload = s.session.beginUpload(peerAddress(ctx))
+		defer s.session.endUpload(upload)
+	}
+	s.session.resync(upload, peerAddress(ctx))
 	users := make([]domain.User, len(data.GetUsersData()))
 	for i, user := range data.GetUsersData() {
 		users[i] = target(user)
 	}
-	if err := s.users.ApplySnapshot(ctx, users); err != nil {
+	if err := upload.Apply(ctx, users); err != nil {
 		return nil, panelError(ctx, err)
 	}
 	return &panelpb.Empty{}, nil
