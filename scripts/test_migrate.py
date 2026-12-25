@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,7 @@ class MigrationTests(unittest.TestCase):
         self.fail_check = False
         self.fail_up = False
         self.fail_remove = False
+        self.fail_pause = False
         self.restarts = 0
         self.new_image = NEW_IMAGE
         self.new_mount = self.data
@@ -83,6 +85,8 @@ class MigrationTests(unittest.TestCase):
                                     "Image": NEW_IMAGE, "Mounts": [{"Source": str(self.new_mount),
                                                                       "Destination": "/var/lib/marznode"}]}])
             return json.dumps([self.info])
+        if args[0] == "pause" and self.fail_pause:
+            raise subprocess.CalledProcessError(1, args)
         if args[0] == "cp":
             source = args[-2].split(":", 1)[1]
             shutil.copyfile(self.old_data / Path(source).name, args[-1])
@@ -297,6 +301,90 @@ class MigrationTests(unittest.TestCase):
                 self.migrate(OLD)
         self.command_index("start", OLD_ID)
         self.assertTrue((self.app / "rolled-back.json").exists())
+
+    def record_copy(self, action=lambda: None):
+        """Record the copy of the live data among the docker commands."""
+        copytree = shutil.copytree
+
+        def copy(source, *args, **kwargs):
+            if Path(source) == self.old_data:
+                self.calls.append(("copytree",))
+                action()
+            return copytree(source, *args, **kwargs)
+
+        patch.object(shutil, "copytree", copy).start()
+
+    def assert_paused_only_for_copy(self):
+        order = [args for args in self.calls if args[0] in ("pause", "copytree", "unpause")]
+        self.assertEqual(order, [("pause", OLD_ID), ("copytree",), ("unpause", OLD_ID)])
+
+    def test_node_is_paused_only_while_its_data_is_copied(self):
+        self.record_copy()
+        self.migrate(OLD)
+        self.assert_paused_only_for_copy()
+        self.assertEqual((self.data / "xray_config.json").read_bytes(), self.config.read_bytes())
+
+    def test_failed_copy_unpauses_node(self):
+        def fail():
+            raise OSError("disk full")
+
+        self.record_copy(fail)
+        with self.assertRaisesRegex(OSError, "disk full"):
+            self.migrate(OLD)
+        self.assert_paused_only_for_copy()
+        self.assert_stage_cleaned()
+        self.assert_old_untouched()
+
+    def test_interrupted_copy_unpauses_node(self):
+        self.record_copy(lambda: os.kill(os.getpid(), number))
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=number):
+                self.calls.clear()
+                handler = signal.getsignal(number)
+                with self.assertRaises(KeyboardInterrupt):
+                    self.migrate(OLD)
+                self.assert_paused_only_for_copy()
+                self.assertFalse(self.app.exists() or self.data.exists())
+                self.assert_old_untouched()
+                self.assertEqual(signal.getsignal(number), handler)
+
+    def test_interrupt_while_pausing_or_unpausing_node(self):
+        for command in ("pause", "unpause"):
+            with self.subTest(command=command):
+                self.calls.clear()
+
+                def docker(*args):
+                    result = self.docker(*args)
+                    if args[0] == command:
+                        os.kill(os.getpid(), signal.SIGINT)
+                    return result
+
+                with patch.dict(self.migrate.__globals__, docker=docker):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.migrate(OLD)
+                self.assertLess(self.command_index("pause"), self.command_index("unpause"))
+                self.assert_old_untouched()
+
+    @unittest.skipIf(os.geteuid(), "creating a device file requires root")
+    def test_device_file_in_data_is_not_read(self):
+        os.mknod(self.old_data / "disk", 0o600 | stat.S_IFCHR, os.makedev(1, 3))  # /dev/null
+        with self.assertRaisesRegex(ValueError, "special file"):
+            self.migrate(OLD)
+        self.assertLess(self.command_index("pause"), self.command_index("unpause"))
+        self.assert_stage_cleaned()
+        self.assert_old_untouched()
+
+    def test_failed_pause_leaves_node_alone(self):
+        self.fail_pause = True
+        self.record_copy()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.migrate(OLD)
+        self.assertFalse(any(args[0] in ("copytree", "unpause") for args in self.calls))
+        self.assert_stage_cleaned()
+
+    def test_hangup_while_paused_unpauses_node(self):
+        self.run_with_hangup("pause", lambda: self.migrate(OLD))
+        self.assertLess(self.command_index("pause"), self.command_index("unpause"))
 
     def test_symlink_rejected_before_switch(self):
         (self.old_data / "proxy.key").symlink_to(self.client)

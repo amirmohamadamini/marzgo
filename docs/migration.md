@@ -31,7 +31,7 @@ sudo scripts/migrate OLD_CONTAINER
 
 ### Verify and switch
 
-The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It runs preflight while the Python node is serving. Check the displayed inbound tags and settings against your records, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. Before stopping Python, the script rechecks the image, container settings, Xray config and management files. Keep edits and certificate renewal paused throughout the switch.
+The script stages fresh `/opt/marzgo` and `/var/lib/marzgo` directories and keeps a private backup under `/root/marzgo-migration.*`. It pauses the Python container while it copies the data, so that a compromised container cannot swap files during the copy. Proxy traffic freezes for that moment and then continues. It runs preflight while the Python node is serving. Check the displayed inbound tags and settings against your records, confirm the panel backup, and type `SWITCH` when prompted. Any other answer cancels and removes staging while keeping the backup. Before stopping Python, the script rechecks the image, container settings, Xray config and management files. Keep edits and certificate renewal paused throughout the switch.
 
 The script attempts rollback if startup fails, the container exits or restarts, or the management port is unreachable at the 15-second check. After switching, verify panel health, tag associations and fresh proxy connections for existing and newly assigned users. The startup check cannot verify panel health. Retain the backup and original container through verification. To roll back with the saved local script, run
 
@@ -79,13 +79,18 @@ Keep this shell open through verification so `old_container` and `old_restart` a
 
 Back up the panel database using the procedure for your database engine. Pause Xray config edits and save the old deployment files, effective environment, Xray source, mounted data, proxy certificates and management credentials. Keep this backup private and outside the checkout.
 
-The copy below assumes the old container mounts `/var/lib/marznode` from the same host path. Substitute the host path from `docker inspect` and back up any other mounts separately.
+The copy below assumes the old container mounts `/var/lib/marznode` from the same host path. Substitute the host path from `docker inspect` and back up any other mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too. Continue only if no line starts with `STOP`.
 
 ```sh
 backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
 old_image=$(docker inspect --format '{{.Image}}' "$old_container")
 docker image save -o "$backup_dir/python-image.tar" "$old_image"
-sudo cp -a /var/lib/marznode "$backup_dir/data"
+sudo -v && (
+  docker pause "$old_container" || exit
+  trap 'docker unpause "$old_container" || exit 1' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo cp -a /var/lib/marznode "$backup_dir/data"
+) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
 ```
 
 ## 3️⃣ Stage a separate Go checkout and data directory
@@ -105,13 +110,16 @@ If `/var/lib/marzgo` already exists, choose a new path and substitute it in the 
 
 For **grpclib** with mutual TLS, put the existing node server certificate and private key at `/var/lib/marzgo/server.cert` and `/var/lib/marzgo/server.key`. Set the key to mode `0600`. Preserve the trusted panel client certificate as `/var/lib/marzgo/client.pem`. If you need a new copy of that public certificate, export it from **Settings → Certificate** in the existing panel. The panel keeps its private key.
 
-The old example sets `SSL_CERT_FILE=./server.cert` and `SSL_KEY_FILE=./server.key`, so resolve those paths against the working directory from `docker inspect`. If the files are in the container’s writable layer, copy them out before recreating or removing it. These commands assume its working directory is `/app`.
+The old example sets `SSL_CERT_FILE=./server.cert` and `SSL_KEY_FILE=./server.key`, so resolve those paths against the working directory from `docker inspect`. If the files are in the container’s writable layer, copy them out before recreating or removing it. These commands assume its working directory is `/app`. They install the files only if both are regular files, because a link in the container could point to another file on the host.
 
 ```sh
-docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert"
-docker cp "$old_container:/app/server.key" "$backup_dir/server.key"
-chmod 0600 "$backup_dir/server.key"
-sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert" &&
+  docker cp "$old_container:/app/server.key" "$backup_dir/server.key" &&
+  [ -f "$backup_dir/server.cert" ] && [ ! -L "$backup_dir/server.cert" ] &&
+  [ -f "$backup_dir/server.key" ] && [ ! -L "$backup_dir/server.key" ] &&
+  chmod 0600 "$backup_dir/server.key" &&
+  sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/ ||
+  echo "STOP: server.cert and server.key must be regular files. Nothing was installed." >&2
 ```
 
 For an existing **grpcio** plaintext deployment, retain the live bind address and plaintext mode. Keep access restricted to the existing trusted network path.

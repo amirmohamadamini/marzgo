@@ -127,7 +127,7 @@ For a standard host-network Docker node, [check the prerequisites](docs/migratio
 bash <(curl -fsSL https://raw.githubusercontent.com/amirmohamadamini/marzgo/marzgo/migrate.sh)
 ```
 
-The script detects the running Python node automatically. If it finds several, choose one by number. Check the displayed tags and settings before typing `SWITCH`. Verify panel health and client traffic afterward. To undo, run `sudo python3 /opt/marzgo/scripts/migrate --rollback`.
+The script detects the running Python node automatically. If it finds several, choose one by number. It pauses the old node for a moment while it copies the data, which freezes proxy traffic briefly. Check the displayed tags and settings before typing `SWITCH`. Verify panel health and client traffic afterward. To undo, run `sudo python3 /opt/marzgo/scripts/migrate --rollback`.
 
 ### Option 2. Manual migration for custom deployments
 
@@ -145,12 +145,22 @@ old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostCon
 
 Note `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any `XRAY_VLESS_REALITY_FLOW` from the output.
 
-3️⃣ Back up the old image, data and server keys. If the mounts in step 2 show another host folder or the env shows other key paths, use those.
+3️⃣ Back up the old image, data and server keys. If the mounts in step 2 show another host folder or the env shows other key paths, use those. The old node is paused while its data is copied, so that it cannot change files during the copy. Proxy traffic freezes for that moment. Continue only if no line starts with `STOP`.
 
 ```sh
-backup_dir=$(mktemp -d /root/marzgo-migration.XXXXXXXX) && docker image save -o "$backup_dir/python-image.tar" "$(docker inspect -f '{{.Image}}' "$old_container")" && cp -a /var/lib/marznode "$backup_dir/data"
-docker cp "$old_container:/app/server.cert" "$backup_dir/server.cert"; docker cp "$old_container:/app/server.key" "$backup_dir/server.key"; ls -l "$backup_dir"
+backup_dir=$(mktemp -d /root/marzgo-migration.XXXXXXXX) && docker image save -o "$backup_dir/python-image.tar" "$(docker inspect -f '{{.Image}}' "$old_container")" && (
+  docker pause "$old_container" || exit
+  trap 'docker unpause "$old_container" || exit 1' EXIT
+  trap 'exit 1' HUP INT TERM
+  cp -a /var/lib/marznode "$backup_dir/data"
+) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
+for name in server.cert server.key; do
+  docker cp "$old_container:/app/$name" "$backup_dir/$name" && [ -f "$backup_dir/$name" ] && [ ! -L "$backup_dir/$name" ] ||
+    { rm -rf "$backup_dir/$name"; echo "STOP: $name is not a regular file in the old container." >&2; }
+done; ls -l "$backup_dir"
 ```
+
+A plaintext node (`INSECURE=true`) can lack the two key files. Then ignore their `STOP` lines and leave the second `install` command out of the step that copies the data.
 
 4️⃣ Install Docker and create the Compose file: do [A 1️⃣](#a-docker-new-node) and [A 2️⃣](#a-docker-new-node) if you haven't yet.
 

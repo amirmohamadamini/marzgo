@@ -30,7 +30,7 @@ With `INSECURE=true`, Marzgo also keeps proxy users away from the panel port. Xr
 
 ## Migrate an existing Python node
 
-For a standard Docker deployment, follow the [interactive migration guide](docs/migration.md#interactive-migration). Use the Bash launcher or run `sudo scripts/migrate OLD_CONTAINER` from a checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Compose v2 are required. The script expects a running host-network `dawsh/marznode` with one bind mount at `/var/lib/marznode`, Xray only and strict JSON. Both destination paths must be fresh. Back up the panel database, record tags and pause config edits and deployment automation before starting. Keep the private backup and original container until verification is complete.
+For a standard Docker deployment, follow the [interactive migration guide](docs/migration.md#interactive-migration). Use the Bash launcher or run `sudo scripts/migrate OLD_CONTAINER` from a checkout outside `/opt/marzgo` on the node host. Python 3.8+, Docker and Compose v2 are required. The script expects a running host-network `dawsh/marznode` with one bind mount at `/var/lib/marznode`, Xray only and strict JSON. Both destination paths must be fresh. The script pauses the container while it copies the data, which freezes proxy traffic briefly. Back up the panel database, record tags and pause config edits and deployment automation before starting. Keep the private backup and original container until verification is complete.
 
 ### Manual migration
 
@@ -59,13 +59,18 @@ docker inspect --format 'Image={{.Config.Image}} ID={{.Image}} WorkDir={{.Config
 docker inspect --format '{{json .Mounts}}' "$old_container"
 ```
 
-For the default data mount, save the exact original image and copy the data as follows. Substitute the actual host path from the inspection if it differs. Back up any additional mounts separately.
+For the default data mount, save the exact original image and copy the data as follows. Substitute the actual host path from the inspection if it differs. Back up any additional mounts separately. The container is paused during the copy so that it cannot change files meanwhile, which freezes proxy traffic briefly. Pause it for other mounts too. Continue only if no line starts with `STOP`.
 
 ```sh
 backup_dir=$(mktemp -d "$HOME/marzgo-migration.XXXXXXXX")
 old_image=$(docker inspect --format '{{.Image}}' "$old_container")
 docker image save -o "$backup_dir/python-image.tar" "$old_image"
-sudo cp -a /var/lib/marznode "$backup_dir/data"
+sudo -v && (
+  docker pause "$old_container" || exit
+  trap 'docker unpause "$old_container" || exit 1' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo cp -a /var/lib/marznode "$backup_dir/data"
+) || echo "STOP: the data copy failed. Fix the error above and repeat this step." >&2
 ```
 
 ### 2. Stage Go alongside the old project
@@ -79,13 +84,16 @@ sudo cp -a "$backup_dir/data/." /var/lib/marzgo/
 
 In the new checkout’s `.env`, set `MARZGO_DATA_DIR=/var/lib/marzgo`. Preserve the source file name `xray_config.json`, or supply a Compose override for `XRAY_CONFIG_PATH`. Recreate any extra mounts at the container paths referenced by the Xray source.
 
-If the old Python container stored its keypair in its writable container layer, copy it out before recreating or removing that container. For the original `/app` paths, assuming the copied data is staged at `/var/lib/marzgo`, run this from the shell where `old_node` is defined. Substitute the effective paths if the old node used different ones.
+If the old Python container stored its keypair in its writable container layer, copy it out before recreating or removing that container. For the original `/app` paths, assuming the copied data is staged at `/var/lib/marzgo`, run this from the shell where `old_node` is defined. Substitute the effective paths if the old node used different ones. The files are installed only if both are regular files, because a link in the container could point to another file on the host.
 
 ```sh
-old_node cp marznode:/app/server.cert "$backup_dir/server.cert"
-old_node cp marznode:/app/server.key "$backup_dir/server.key"
-chmod 0600 "$backup_dir/server.key"
-sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/
+old_node cp marznode:/app/server.cert "$backup_dir/server.cert" &&
+  old_node cp marznode:/app/server.key "$backup_dir/server.key" &&
+  [ -f "$backup_dir/server.cert" ] && [ ! -L "$backup_dir/server.cert" ] &&
+  [ -f "$backup_dir/server.key" ] && [ ! -L "$backup_dir/server.key" ] &&
+  chmod 0600 "$backup_dir/server.key" &&
+  sudo install -o 10001 -g 10001 -m 0600 "$backup_dir/server.cert" "$backup_dir/server.key" /var/lib/marzgo/ ||
+  echo "STOP: server.cert and server.key must be regular files. Nothing was installed." >&2
 ```
 
 Assign the staged copy to the container user with `sudo chown -hR 10001:10001 /var/lib/marzgo` and protect it with `sudo chmod 0700 /var/lib/marzgo`. Grant the same container user access to any separate credential mounts.

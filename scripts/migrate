@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,8 @@ def docker(*args):
         ["docker", *args], text=True,
         env={"PATH": os.defpath + ":/usr/local/bin", "HOME": "/root",
              "DOCKER_HOST": "unix:///var/run/docker.sock"},
+        # The terminal's Ctrl+C must not reach these two; see copy_data.
+        start_new_session=args[0] in ("pause", "unpause"),
     ).strip()
 
 
@@ -78,13 +81,46 @@ def copy_inputs(old, files, destination):
             raise ValueError("Expected a nonempty regular file for " + name)
 
 
+def copy_data(container, directory, target):
+    """Copy the data while its container is frozen and cannot swap in symlinks."""
+    interrupted = []
+
+    def copy(source, destination):
+        if interrupted:
+            raise KeyboardInterrupt
+        # The container can also create a device file for the host's disk.
+        if not stat.S_ISREG(os.lstat(source).st_mode):
+            raise ValueError("Data contains a special file. Remove it and retry.")
+        return shutil.copy2(source, destination)
+
+    def interrupt(*_):
+        interrupted.append(True)
+
+    # No signal may end the script while the container is paused. A dropped SSH
+    # session does not stop the copy. Ctrl+C stops it before the next file.
+    handlers = {signal.SIGHUP: signal.SIG_IGN, signal.SIGINT: interrupt, signal.SIGTERM: interrupt}
+    previous = {number: signal.signal(number, handler) for number, handler in handlers.items()}
+    try:
+        docker("pause", container)
+        try:
+            shutil.copytree(directory, target, symlinks=True, copy_function=copy)
+        finally:
+            docker("unpause", container)
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    if interrupted:
+        raise KeyboardInterrupt
+
+
 def stage(info, directory, settings, files):
     backup = Path(tempfile.mkdtemp(prefix="marzgo-migration.", dir=BACKUPS))
     print("Saving the Python image and data in", backup, flush=True)
     (backup / "inspect.json").write_text(json.dumps(info))
     docker("image", "save", "-o", str(backup / "python-image.tar"), info["Image"])
-    shutil.copytree(directory, backup / "data", symlinks=True)
     snapshot = backup / "data"
+    print("Pausing the Python node while its data is copied. Proxy traffic freezes briefly.", flush=True)
+    copy_data(info["Id"], directory, snapshot)
     if any(path.is_symlink() for path in snapshot.rglob("*")):
         raise ValueError("Data contains symlinks. Use the manual migration guide.")
     # Keep DATA private even when the original bind mount is world-writable.
