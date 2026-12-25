@@ -17,6 +17,7 @@ This release fixes recovery problems found in an audit of the node.
 - Adds a user to every inbound that accepts it. One rejecting inbound no longer blocks the ones after it.
 - Prints a stack trace if the node in the Docker image crashes.
 - Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.
+- Builds the published images and release binaries without the CI cache that the test jobs share.
 - The manual migration steps in INSTALL.md keep the retry count of an `on-failure` restart policy.
 - Security: with `INSECURE=true`, proxy users can no longer reach the plaintext panel port through Xray. This blocks that port number on every host for proxy users. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
 - Security: the Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`. The Docker install step in docs/installation.md does the same with its script.

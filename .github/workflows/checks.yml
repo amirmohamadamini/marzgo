@@ -183,8 +183,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No caches in this job: the test jobs install third-party packages and share the cache.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          cache-image: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: amiramini
@@ -206,8 +211,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: VERSION=${{ github.ref_type == 'tag' && steps.meta.outputs.version || github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
   release:
     # A v* tag also gets a GitHub release with static Linux binaries and checksums.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -220,6 +223,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # Published binaries must not depend on a cache that test jobs can write.
+          cache: false
       - name: Build binaries
         env:
           TAG: ${{ github.ref_name }}
