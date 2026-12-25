@@ -133,12 +133,7 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 			// Closing it on a single rejected user can strand later updates.
 			// The retry worker already handles uncertain backend replies.
 			if !reconcile.IsUncertain(err) {
-				reason := "backend rejected membership"
-				var tags domain.UnknownTagsError
-				if errors.As(err, &tags) {
-					reason = "unknown inbound tag"
-				}
-				slog.Warn("Panel user update rejected", "user_id", data.GetUser().GetId(), "reason", reason)
+				slog.Warn("Panel user update rejected", "user_id", data.GetUser().GetId(), "reason", "backend rejected membership")
 			}
 		}
 	}

@@ -1,11 +1,15 @@
 package reconcile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -133,6 +137,48 @@ func TestInvalidSnapshotPreservesStateAndIntent(t *testing.T) {
 	requireCalls(t, b)
 	if len(b.accounts) != 2 {
 		t.Fatal(b.accounts)
+	}
+}
+
+// A retired tag in an update must not keep the access that the update revokes.
+func TestUpdateWithUnknownTagAppliesTheRest(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		key   string
+		tags  []string
+		calls []string
+	}{
+		{"key rotation", "rotated", []string{"one", "retired", "two"},
+			[]string{"remove 5.anna one", "remove 5.anna two", "add 5.anna one", "add 5.anna two"}},
+		{"inbound removal", "original", []string{"retired", "two"}, []string{"remove 5.anna one"}},
+		{"only unknown tags", "original", []string{"retired", "gone"}, []string{"remove 5.anna one", "remove 5.anna two"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			log.SetOutput(&output)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			r, b, u := fixture()
+			requireOK(t, r.ApplySnapshot(t.Context(), []domain.User{u}))
+			b.calls = nil
+			u.Key, u.Tags = test.key, test.tags
+			requireOK(t, r.Update(t.Context(), u))
+			requireCalls(t, b, test.calls...)
+			for a, key := range b.accounts {
+				if key != test.key {
+					t.Errorf("old key still active on %q", a.tag)
+				}
+			}
+			if !strings.Contains(output.String(), "retired") {
+				t.Errorf("unknown tag was not logged: %q", output.String())
+			}
+			// A full snapshot stays strict and changes nothing.
+			var missing domain.UnknownTagsError
+			if err := r.ApplySnapshot(t.Context(), []domain.User{u}); !errors.As(err, &missing) {
+				t.Fatalf("snapshot with an unknown tag: %v", err)
+			}
+			requireOK(t, r.Retry(t.Context()))
+			requireCalls(t, b)
+		})
 	}
 }
 

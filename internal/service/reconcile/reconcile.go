@@ -121,12 +121,25 @@ func (r *Reconciler) ApplySnapshot(ctx context.Context, users []domain.User) err
 }
 
 // Update changes a single user's desired credentials and inbound tags.
-// An empty tag list revokes every membership for that ID.
+// An empty tag list revokes every membership for that ID. Unknown tags are
+// dropped, as Restart drops retired ones, so that they cannot hold back the
+// rest of the update: it may revoke a key or an inbound.
 func (r *Reconciler) Update(ctx context.Context, user domain.User) error {
 	if err := r.lock(ctx); err != nil {
 		return err
 	}
 	defer r.unlock()
+	var unknown []string
+	user.Tags = slices.DeleteFunc(slices.Clone(user.Tags), func(tag string) bool {
+		_, keep := r.known[tag]
+		if !keep {
+			unknown = append(unknown, tag)
+		}
+		return !keep
+	})
+	if len(unknown) > 0 {
+		slog.Warn("Ignored unknown inbound tags in a user update", "user_id", user.ID, "tags", unknown)
+	}
 	targets, err := Plan([]domain.User{user}, r.known)
 	if err != nil {
 		return err
