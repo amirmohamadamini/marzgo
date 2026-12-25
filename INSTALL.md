@@ -225,11 +225,24 @@ case "$(uname -m)" in x86_64) ARCH=amd64 XRAY_ZIP=Xray-linux-64.zip ;; aarch64) 
 )
 ```
 
-3️⃣ Download Xray 26.6.27, check its checksum and install it.
+3️⃣ Download Xray 26.6.27 into a fresh directory, verify its SHA-256 checksum and install it.
 
 ```sh
-cd /tmp && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/$XRAY_ZIP" && curl -fsSLO "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/$XRAY_ZIP.dgst"
-echo "$(sed -n 's/^SHA2-256= //p' "$XRAY_ZIP.dgst")  $XRAY_ZIP" | sha256sum -c && rm -rf /tmp/xray && unzip -q "$XRAY_ZIP" -d /tmp/xray && install -m 0755 /tmp/xray/xray /usr/local/bin/xray && install -d /usr/local/share/xray && install -m 0644 /tmp/xray/geoip.dat /tmp/xray/geosite.dat /usr/local/share/xray/ && xray version
+(
+  set -e
+  download_dir=$(mktemp -d)
+  trap 'rm -rf "$download_dir"' EXIT
+  cd "$download_dir"
+  url="https://github.com/XTLS/Xray-core/releases/download/v26.6.27/$XRAY_ZIP"
+  curl -fsSLO "$url"
+  curl -fsSLO "$url.dgst"
+  echo "$(sed -n 's/^SHA2-256= //p' "$XRAY_ZIP.dgst")  $XRAY_ZIP" | sha256sum -c
+  unzip -q "$XRAY_ZIP" -d xray
+  install -m 0755 xray/xray /usr/local/bin/xray
+  install -d /usr/local/share/xray
+  install -m 0644 xray/geoip.dat xray/geosite.dat /usr/local/share/xray/
+  xray version
+)
 ```
 
 4️⃣ Copy the panel certificate from Marzneshin (**Settings → Certificate**), paste it here, then save with Ctrl+O, Enter, Ctrl+X.
