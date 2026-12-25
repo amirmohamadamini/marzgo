@@ -140,7 +140,7 @@ This replaces a running `dawsh/marznode` container and keeps the same panel entr
 ```sh
 old_container=marznode-marznode-1
 docker inspect -f '{{json .Config.Env}}' "$old_container"; docker inspect -f '{{json .Mounts}}' "$old_container"
-old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$old_container"); echo "restart=$old_restart"
+old_restart=$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}{{if .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}{{end}}' "$old_container"); echo "restart=$old_restart"
 ```
 
 Note `SERVICE_PORT`, `SERVICE_ADDRESS`, `INSECURE`, `AUTH_GENERATION_ALGORITHM` and any `XRAY_VLESS_REALITY_FLOW` from the output.
