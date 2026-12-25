@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -182,6 +183,8 @@ def migrate(name):
             shutil.rmtree(DATA)
             shutil.rmtree(APP)
 
+    # A dropped SSH session must not stop the switch halfway, with both nodes down.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     print("To undo: sudo python3 /opt/marzgo/scripts/migrate --rollback", flush=True)
     try:
         docker("update", "--restart=no", old)
@@ -198,8 +201,9 @@ def migrate(name):
         with socket.create_connection((host, int(settings["SERVICE_PORT"])), timeout=3):
             pass
     except BaseException:
-        print("Switch failed. Restoring Python node.", file=sys.stderr)
+        # Roll back first: printing to a closed terminal raises.
         rollback()
+        print("Switch failed. Python node restored.", file=sys.stderr)
         raise
     print("Verify panel health, tags, hosts, services and existing/new user connections.")
 
