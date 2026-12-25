@@ -18,6 +18,7 @@ This release fixes recovery problems found in an audit of the node.
 - Prints a stack trace if the node in the Docker image crashes.
 - Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.
 - The manual migration steps in INSTALL.md keep the retry count of an `on-failure` restart policy.
+- Security: with `INSECURE=true`, proxy users can no longer reach the plaintext panel port through Xray. This blocks that port number on every host for proxy users. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
 
 ## [0.1.2] - 2026-12-08
 

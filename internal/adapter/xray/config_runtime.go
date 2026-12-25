@@ -6,14 +6,19 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"marzgo/internal/service/discovery"
 )
 
+// blockedTag names the outbound that drops proxy traffic to the panel port.
+const blockedTag = "marzgo-panel-port-blocked"
+
 // configureRuntime adds the private management listener and traffic counters to
 // the process config. The panel continues to read and edit the original bytes.
-func configureRuntime(cfg map[string]any, address string) error {
+// A nonzero blockedPort is also closed to proxy traffic.
+func configureRuntime(cfg map[string]any, address string, blockedPort uint16) error {
 	if !filepath.IsAbs(address) || strings.ContainsAny(address, ",\x00") {
 		return errors.New("Xray management requires an absolute Unix socket path")
 	}
@@ -82,6 +87,75 @@ func configureRuntime(cfg map[string]any, address string) error {
 		}
 		system[key] = strings.HasPrefix(key, "statsOutbound")
 	}
+	if blockedPort != 0 {
+		return blockPort(cfg, blockedPort)
+	}
+	return nil
+}
+
+// blockPort drops proxy traffic to a port on every host. Xray runs next to the
+// plaintext panel listener, so a proxy user could otherwise reach it through the
+// node's own public address. Matching addresses would miss domain names and
+// public addresses that NAT keeps off the node's interfaces.
+func blockPort(cfg map[string]any, port uint16) error {
+	if err := discovery.CanonicalKeys(cfg, "routing", "outbounds"); err != nil {
+		return err
+	}
+	if cfg["routing"] == nil {
+		delete(cfg, "routing")
+	}
+	routing, err := configObject(cfg, "routing")
+	if err != nil {
+		return err
+	}
+	if err := discovery.CanonicalKeys(routing, "rules", "balancers"); err != nil {
+		return err
+	}
+	rules, ok := routing["rules"].([]any)
+	if routing["rules"] != nil && !ok {
+		return errors.New("Xray routing.rules must be an array")
+	}
+	outbounds, ok := cfg["outbounds"].([]any)
+	if cfg["outbounds"] != nil && !ok {
+		return errors.New("Xray outbounds must be an array")
+	}
+	for _, value := range outbounds {
+		outbound, ok := value.(map[string]any)
+		if !ok {
+			return errors.New("Xray outbounds must contain JSON objects")
+		}
+		if err := discovery.CanonicalKeys(outbound, "tag"); err != nil {
+			return err
+		}
+		if outbound["tag"] == blockedTag {
+			return fmt.Errorf("Xray outbound tag %q is reserved; rename it in the source", blockedTag)
+		}
+	}
+	// Balancers select outbounds by tag prefix. One that also selected the
+	// blackhole would drop part of its traffic.
+	balancers, _ := routing["balancers"].([]any)
+	for _, value := range balancers {
+		balancer, _ := value.(map[string]any)
+		if err := discovery.CanonicalKeys(balancer, "selector"); err != nil {
+			return err
+		}
+		prefixes, _ := balancer["selector"].([]any)
+		if list, ok := balancer["selector"].(string); ok {
+			for prefix := range strings.SplitSeq(list, ",") {
+				prefixes = append(prefixes, prefix)
+			}
+		}
+		for _, prefix := range prefixes {
+			if prefix, ok := prefix.(string); ok && strings.HasPrefix(blockedTag, prefix) {
+				return fmt.Errorf("Xray balancer selector %q also matches the reserved outbound tag %q; use a longer prefix", prefix, blockedTag)
+			}
+		}
+	}
+	// The first matching rule wins, and the first outbound is Xray's default.
+	routing["rules"] = append([]any{map[string]any{
+		"type": "field", "network": "tcp,udp", "port": strconv.Itoa(int(port)), "outboundTag": blockedTag,
+	}}, rules...)
+	cfg["outbounds"] = append(outbounds, map[string]any{"protocol": "blackhole", "tag": blockedTag})
 	return nil
 }
 

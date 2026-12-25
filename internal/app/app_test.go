@@ -69,6 +69,51 @@ esac
 	}
 }
 
+// Proxy users share the node's network, so only an authenticated panel port
+// may stay reachable through Xray.
+func TestPanelPortBlockedInPlaintextMode(t *testing.T) {
+	dir := t.TempDir()
+	path, binary, runtime := filepath.Join(dir, "xray.json"), filepath.Join(dir, "xray"), filepath.Join(dir, "runtime.json")
+	if err := os.WriteFile(path, []byte(`{"inbounds":[],"outbounds":[{"protocol":"freedom"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stub := `#!/bin/sh
+if [ "$1" = version ]; then echo 'Xray 1.2.3'; else cat > "$RUNTIME_CONFIG"; fi
+`
+	if err := os.WriteFile(binary, []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	trusted := filepath.Join(dir, "client.pem")
+	if _, err := generateKeyPair(trusted, filepath.Join(dir, "client.key"), false); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"XRAY_ENABLED": "yes", "HYSTERIA_ENABLED": "no", "SING_BOX_ENABLED": "no", "SERVICE_PORT": "5566",
+		"XRAY_CONFIG_PATH": path, "XRAY_EXECUTABLE_PATH": binary, "XRAY_ASSETS_PATH": dir, "XRAY_LOCATION_ASSET": "",
+		"AUTH_GENERATION_ALGORITHM": "xxh128", "SSL_CLIENT_CERT_FILE": trusted, "RUNTIME_CONFIG": runtime,
+		"SSL_CERT_FILE": filepath.Join(dir, "server.cert"), "SSL_KEY_FILE": filepath.Join(dir, "server.key"),
+	} {
+		t.Setenv(k, v)
+	}
+	for _, test := range []struct {
+		insecure, address string
+		blocked           bool
+	}{{"true", "0.0.0.0", true}, {"true", "127.0.0.1", true}, {"false", "0.0.0.0", false}} {
+		t.Setenv("INSECURE", test.insecure)
+		t.Setenv("SERVICE_ADDRESS", test.address)
+		if err := Run(t.Context(), true, "test"); err != nil {
+			t.Fatal(err)
+		}
+		config, err := os.ReadFile(runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked := bytes.Contains(config, []byte(`"port":"5566"`)); blocked != test.blocked {
+			t.Errorf("INSECURE=%s on %s: blocked=%t in %s", test.insecure, test.address, blocked, config)
+		}
+	}
+}
+
 func TestServerKeyGeneration(t *testing.T) {
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, "server.cert"), filepath.Join(dir, "server.key")

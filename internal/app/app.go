@@ -130,7 +130,14 @@ func Run(ctx context.Context, check bool, version string) error {
 		return err
 	}
 	defer os.RemoveAll(socketDir)
-	backend, err := xray.PrepareManaged(ctx, binary, path, filepath.Join(socketDir, "api.sock"), env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(xrayVersion[1]), env("XRAY_VLESS_REALITY_FLOW", "xtls-rprx-vision"))
+	// Without TLS the panel port has no authentication, and proxy users share
+	// this host's network. A loopback bind does not help: a custom finalRules
+	// entry can allow loopback destinations again.
+	var blockedPort uint16
+	if len(opts) == 0 {
+		blockedPort = uint16(port)
+	}
+	backend, err := xray.PrepareManaged(ctx, binary, path, filepath.Join(socketDir, "api.sock"), env("AUTH_GENERATION_ALGORITHM", "xxh128"), string(xrayVersion[1]), env("XRAY_VLESS_REALITY_FLOW", "xtls-rprx-vision"), blockedPort)
 	if err != nil {
 		return err
 	}

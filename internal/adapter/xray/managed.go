@@ -34,6 +34,7 @@ type Managed struct {
 	source, observed      string
 	generation            generation
 	version, realityFlow  string
+	blockedPort           uint16
 	process               *exec.Cmd
 	done                  <-chan struct{}
 	logs                  processLogs
@@ -43,7 +44,7 @@ type Managed struct {
 
 // StartManaged tests and launches the saved source with a private control API.
 func StartManaged(ctx context.Context, binary, configPath, address, algorithm, version string) (*Managed, error) {
-	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, version, "xtls-rprx-vision")
+	m, err := PrepareManaged(ctx, binary, configPath, address, algorithm, version, "xtls-rprx-vision", 0)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +57,8 @@ func StartManaged(ctx context.Context, binary, configPath, address, algorithm, v
 
 // PrepareManaged reads and tests the source without starting an Xray server.
 // The caller must close the result, including after a preflight-only check.
-func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm, version, realityFlow string) (*Managed, error) {
+// A nonzero blockedPort is unreachable through the proxy in every generation.
+func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm, version, realityFlow string, blockedPort uint16) (*Managed, error) {
 	path, err := filepath.EvalSymlinks(configPath)
 	if err != nil {
 		return nil, err
@@ -77,7 +79,7 @@ func PrepareManaged(ctx context.Context, binary, configPath, address, algorithm,
 	if err != nil {
 		return nil, err
 	}
-	m := &Managed{binary: binary, path: path, address: address, version: version, realityFlow: realityFlow, source: string(source), observed: string(source)}
+	m := &Managed{binary: binary, path: path, address: address, version: version, realityFlow: realityFlow, blockedPort: blockedPort, source: string(source), observed: string(source)}
 	m.generation, err = m.prepare(ctx, m.source)
 	if err != nil {
 		return nil, err
@@ -169,7 +171,7 @@ func (m *Managed) prepare(ctx context.Context, source string) (generation, error
 	if err := validateProfiles(profiles); err != nil {
 		return generation{}, err
 	}
-	if err := configureRuntime(fields, m.address); err != nil {
+	if err := configureRuntime(fields, m.address, m.blockedPort); err != nil {
 		return generation{}, err
 	}
 	certFiles := make(map[string]tlsFileState)

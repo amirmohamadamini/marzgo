@@ -264,12 +264,17 @@ func TestRecoverAfterSourceDisappears(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nif [ \"$2\" = -test ]; then cat >/dev/null; exit 0; fi\ncat >launched.json && exec sleep 30\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m, err := PrepareManaged(t.Context(), binary, path, filepath.Join(dir, "api.sock"), "plain", "", "")
+	m, err := PrepareManaged(t.Context(), binary, path, filepath.Join(dir, "api.sock"), "plain", "", "", 5566)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	// The fake API answers only a child that runs this exact config, so every
+	// replacement below must keep the panel port closed to proxy users.
 	expectedRuntime := bytes.Clone(m.generation.runtime)
+	if !bytes.Contains(expectedRuntime, []byte(`"rules":[{"network":"tcp,udp","outboundTag":"`+blockedTag+`","port":"5566"`)) {
+		t.Fatalf("panel port is open to proxy users: %s", expectedRuntime)
+	}
 	server := grpc.NewServer(grpc.UnknownServiceHandler(func(_ any, stream grpc.ServerStream) error {
 		var req xraypb.QueryStatsRequest
 		if err := stream.RecvMsg(&req); err != nil {
@@ -300,6 +305,16 @@ func TestRecoverAfterSourceDisappears(t *testing.T) {
 	}
 	if err := m.Restart(t.Context(), "", func([]string) error { return nil }); err != nil {
 		t.Fatalf("restart with failed usage drain: %v", err)
+	}
+	if err := m.ReloadCertificates(t.Context(), func([]string) error { return nil }); err != nil {
+		t.Fatalf("certificate reload: %v", err)
+	}
+	source += "\n"
+	if err := m.Restart(t.Context(), source, func([]string) error { return nil }); err != nil {
+		t.Fatalf("config save: %v", err)
+	}
+	if saved, err := m.ReadConfig(); err != nil || saved != source {
+		t.Fatalf("panel reads back %q, %v; want %q", saved, err, source)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

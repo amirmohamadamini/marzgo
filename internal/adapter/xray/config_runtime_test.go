@@ -14,7 +14,7 @@ func runtimeConfig(source []byte, address string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fields, configureRuntime(fields, address)
+	return fields, configureRuntime(fields, address, 0)
 }
 
 func TestRuntimeConfigKeepsPanelSettings(t *testing.T) {
@@ -58,6 +58,88 @@ func TestRuntimeConfigRejectsIncompatibleInputs(t *testing.T) {
 	for _, address := range []string{"0.0.0.0:9999", "127.0.0.1:8080", "@abstract", "[::]:9999", "127.0.0.1:0"} {
 		if _, err := runtimeConfig([]byte("{}"), address); err == nil {
 			t.Fatalf("accepted API address %q", address)
+		}
+	}
+}
+
+func TestRuntimeConfigBlocksPanelPort(t *testing.T) {
+	const (
+		address = "/tmp/test/api.sock"
+		rule    = `{"network":"tcp,udp","outboundTag":"marzgo-panel-port-blocked","port":"5566","type":"field"}`
+		block   = `{"protocol":"blackhole","tag":"marzgo-panel-port-blocked"}`
+	)
+	configure := func(source string, port uint16) (map[string]any, error) {
+		fields, err := discovery.DecodeSource([]byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fields, configureRuntime(fields, address, port)
+	}
+	compact := func(value any) string {
+		got, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+	for name, test := range map[string]struct{ source, routing, outbounds string }{
+		"existing entries": {
+			`{"routing":{"domainStrategy":"AsIs","rules":[{"ip":["127.0.0.1"],"outboundTag":"direct"}]},"outbounds":[{"tag":"direct","protocol":"freedom"},{"protocol":"freedom"}]}`,
+			`{"domainStrategy":"AsIs","rules":[` + rule + `,{"ip":["127.0.0.1"],"outboundTag":"direct"}]}`,
+			`[{"protocol":"freedom","tag":"direct"},{"protocol":"freedom"},` + block + `]`,
+		},
+		"missing": {`{}`, `{"rules":[` + rule + `]}`, `[` + block + `]`},
+		"missing rules": {
+			`{"routing":{"domainStrategy":"AsIs"},"outbounds":[]}`,
+			`{"domainStrategy":"AsIs","rules":[` + rule + `]}`, `[` + block + `]`,
+		},
+		"balancer": {
+			`{"routing":{"balancers":[{"selector":["marz-"],"tag":"b"}]}}`,
+			`{"balancers":[{"selector":["marz-"],"tag":"b"}],"rules":[` + rule + `]}`, `[` + block + `]`,
+		},
+		"null":       {`{"routing":null,"outbounds":null}`, `{"rules":[` + rule + `]}`, `[` + block + `]`},
+		"null rules": {`{"routing":{"rules":null}}`, `{"rules":[` + rule + `]}`, `[` + block + `]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fields, err := configure(test.source, 5566)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := compact(fields["routing"]); got != test.routing {
+				t.Errorf("routing %s, want %s", got, test.routing)
+			}
+			if got := compact(fields["outbounds"]); got != test.outbounds {
+				t.Errorf("outbounds %s, want %s", got, test.outbounds)
+			}
+			// TLS mode authenticates the panel, so routing stays as written.
+			fields, err = configure(test.source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := discovery.DecodeSource([]byte(test.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"routing", "outbounds"} {
+				if got, want := compact(fields[key]), compact(source[key]); got != want {
+					t.Errorf("TLS mode changed %s to %s, want %s", key, got, want)
+				}
+			}
+		})
+	}
+	for _, source := range []string{
+		`{"outbounds":[{"tag":"marzgo-panel-port-blocked","protocol":"freedom"}]}`,
+		`{"outbounds":[{"Tag":"marzgo-panel-port-blocked","protocol":"freedom"}]}`,
+		`{"Outbounds":[{"protocol":"freedom"}]}`, `{"Routing":{}}`, `{"routing":{"Rules":[]}}`,
+		// A balancer that selects the blackhole would drop part of the traffic.
+		`{"routing":{"balancers":[{"tag":"b","selector":["direct","marz"]}]}}`,
+		`{"routing":{"balancers":[{"tag":"b","selector":[""]}]}}`,
+		`{"routing":{"balancers":[{"tag":"b","selector":"direct,marz"}]}}`,
+		`{"routing":{"balancers":[{"tag":"b","Selector":["marz"]}]}}`, `{"routing":{"Balancers":[]}}`,
+		`{"routing":[]}`, `{"routing":{"rules":{}}}`, `{"outbounds":{}}`, `{"outbounds":["freedom"]}`,
+	} {
+		if _, err := configure(source, 5566); err == nil {
+			t.Errorf("accepted %s", source)
 		}
 	}
 }
