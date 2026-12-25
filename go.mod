@@ -6,7 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/joho/godotenv v1.5.1
-	github.com/zeebo/xxh3 v1.2.0
+	github.com/zeebo/xxh3 v1.2.1
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
