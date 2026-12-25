@@ -228,8 +228,57 @@ func TestPermanentAddErrorDoesNotAuthorizeRemoval(t *testing.T) {
 				}
 			}
 			requireOK(t, r.ApplySnapshot(ctx, nil))
-			requireCalls(t, b, "add 5.anna one", "add 5.anna one")
+			requireCalls(t, b, "add 5.anna one", "add 5.anna two", "add 5.anna one", "add 5.anna two")
 		})
+	}
+}
+
+func TestRejectedTagDoesNotBlockOtherTags(t *testing.T) {
+	ctx := t.Context()
+	for _, tags := range [][]string{{"one", "two"}, {"two", "one"}} {
+		t.Run(fmt.Sprint(tags), func(t *testing.T) {
+			r, b, u := fixture()
+			u.Tags = tags
+			rejected := errors.New("rejected by one")
+			b.before = func(_, tag string) error {
+				if tag == "one" {
+					return rejected
+				}
+				return nil
+			}
+			if err := r.Update(ctx, u); !errors.Is(err, rejected) {
+				t.Fatalf("got %v, want %v", err, rejected)
+			}
+			if _, ok := b.accounts[account{"two", "anna", 5}]; !ok || len(b.accounts) != 1 {
+				t.Fatalf("installed %v, want only two", b.accounts)
+			}
+			if !r.users[u.ID].dirty {
+				t.Fatal("rejected tag was marked as applied")
+			}
+			// Correcting the inbound installs just the missing tag.
+			b.before, b.calls = nil, nil
+			requireOK(t, r.Retry(ctx))
+			requireCalls(t, b, "add 5.anna one")
+		})
+	}
+}
+
+// A rejection must not hide a lost reply for a later tag from the retry worker.
+func TestLostReplyAfterRejectedTagIsRetried(t *testing.T) {
+	r, b, u := fixture()
+	b.before = func(_, tag string) error {
+		if tag == "one" {
+			return errors.New("rejected by one")
+		}
+		return ErrUncertain
+	}
+	u.Tags = []string{"one", "two", "three"}
+	if err := r.Update(t.Context(), u); !IsUncertain(err) {
+		t.Fatalf("got %v, want an uncertain error", err)
+	}
+	requireCalls(t, b, "add 5.anna one", "add 5.anna two")
+	if _, ok := r.deferred[u.ID]; !ok {
+		t.Fatal("lost reply was not scheduled for retry")
 	}
 }
 

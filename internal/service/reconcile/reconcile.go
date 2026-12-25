@@ -419,6 +419,8 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 		}
 	}
 
+	// One inbound's rejection must not cost the user the others.
+	var rejected error
 	for _, tag := range want.Tags {
 		if slices.ContainsFunc(state.members, func(m membership) bool { return m.tag == tag }) {
 			continue
@@ -427,14 +429,17 @@ func (r *Reconciler) applyUser(ctx context.Context, state *userState) error {
 			return err
 		}
 		err := r.backend.Add(ctx, want, tag)
-		if err != nil && !IsUncertain(err) {
-			return fmt.Errorf("add to %q: %w", tag, err)
+		if err != nil {
+			rejected = errors.Join(rejected, fmt.Errorf("add to %q: %w", tag, err))
+			if !IsUncertain(err) {
+				continue
+			}
 		}
 		m := membership{tag: tag, user: want, uncertain: err != nil}
 		state.members = append(state.members, m)
 		if err != nil {
-			return fmt.Errorf("add to %q: %w", tag, err)
+			return rejected
 		}
 	}
-	return nil
+	return rejected
 }
