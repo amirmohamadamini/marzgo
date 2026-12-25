@@ -146,13 +146,18 @@ func (r *Reconciler) setTarget(user domain.User) {
 // Restart serializes process replacement with every user mutation and retry.
 // The request controls admission. Once admitted, replacement and rollback
 // run under the service lifetime even if the panel disconnects.
-func (r *Reconciler) Restart(request, lifetime context.Context, running func() bool, replace func(context.Context, func([]string) error) error) error {
+// plain reports whether the restart keeps the running config. Unresolved
+// changes must not block such a restart, because a frozen backend can never
+// settle them. The new process has no dynamic accounts, and replay restores
+// users from their saved intent.
+func (r *Reconciler) Restart(request, lifetime context.Context, running, plain func() bool, replace func(context.Context, func([]string) error) error) error {
 	if err := r.lock(request); err != nil {
 		return err
 	}
 	defer r.unlock()
-	// A lost reply or a deferred change must settle before replacing a live backend.
-	if running() {
+	// A lost reply or a deferred change must settle before a new config
+	// replaces a live backend.
+	if running() && !plain() {
 		for id, state := range r.users {
 			_, pending := r.deferred[id]
 			if pending || slices.ContainsFunc(state.members, func(m membership) bool { return m.uncertain }) {
@@ -321,7 +326,11 @@ func (r *Reconciler) RunRetries(ctx context.Context) {
 			if r.lock(ctx) != nil {
 				return
 			}
-			err := r.apply(ctx, slices.Sorted(maps.Keys(r.deferred)))
+			// Every call to a frozen backend times out. Release the lock after
+			// a while so panel updates and restarts can run between passes.
+			pass, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := r.apply(pass, slices.Sorted(maps.Keys(r.deferred)))
+			cancel()
 			pending := len(r.deferred) > 0
 			// This pass accounted for every wake sent before releasing the lock.
 			select {

@@ -41,6 +41,8 @@ type Backend interface {
 	// Inventory returns a caller-owned snapshot of the active generation.
 	Inventory() *panelpb.Backend
 	ReadConfig() (string, error)
+	// Config returns the source of the active generation.
+	Config() string
 	Running() bool
 	StreamLogs(context.Context, bool, func(string) error) error
 	Restart(context.Context, string, func([]string) error) error
