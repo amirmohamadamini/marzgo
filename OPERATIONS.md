@@ -158,11 +158,19 @@ The panel config editor reads the original source, including any inline credenti
 
 ## Recovery, traffic and logs
 
-Compose enables automatic Xray restart after two seconds. If the disk configuration cannot be read or validated after a child crash, Marzgo restores its last working generation from memory. The gRPC health service reports when Xray is down. A running node replays users after an Xray child restart. After a full node restart, the panel must send a complete snapshot. In mutual TLS mode the management listener waits at least 13 seconds from startup so the `grpclib` monitor can observe the disconnect. The plaintext `grpcio` monitor can reconnect sooner.
+Compose enables automatic Xray restart after two seconds. If the disk configuration cannot be read or validated after a child crash, Marzgo restores its last working generation from memory. The gRPC health service reports when Xray is down. When Xray exits at startup, the node log shows its last 20 output lines, and a running Xray that stops is logged once as `Xray stopped running`. A running node replays users after an Xray child restart. After a full node restart, the panel must send a complete snapshot. In mutual TLS mode the management listener waits at least 13 seconds from startup so the `grpclib` monitor can observe the disconnect. The plaintext `grpcio` monitor can reconnect sooner.
 
 ### Panel reconnects
 
-After a short network outage the `grpclib` (mutual TLS) panel can reconnect without noticing it. It keeps polling traffic but sends user changes, such as re-enabling a user after a usage reset, into the stream of the lost connection, where they are dropped. When Marzgo sees the panel's user stream end and the panel keep polling for 20 seconds without sending a full user snapshot, it closes the panel connection and refuses new ones for 13 seconds. The panel then marks the node unhealthy, reconnects and resends every user. Traffic is not lost: the refused poll does not read Xray's counters. Expect a `grpclib` node to show unhealthy for about half a minute after such an outage.
+After a short network outage the `grpclib` (mutual TLS) panel can reconnect without noticing it. It keeps polling traffic but sends user changes, such as re-enabling a user after a usage reset, into the stream of the lost connection, where they are dropped. When Marzgo sees the panel's user stream end and the panel keep polling for 20 seconds without sending a full user snapshot, it closes the panel connection and refuses new ones for 13 seconds. The panel then marks the node unhealthy, reconnects and resends every user. Traffic is not lost: the refused poll does not read Xray's counters. Expect a `grpclib` node to show unhealthy for about half a minute after such an outage. A panel that already sent a full snapshot on a new connection is not refused when its old connection times out later.
+
+### Xray runs but does not answer
+
+If Xray is alive but its management API hangs, user changes stay pending and Marzgo retries them in passes of at most five seconds. To recover, open the node's Xray config in the panel and press **Save** without changing anything. Marzgo then stops the old process, starts a new one and restores users from memory. The restart takes about ten seconds, longer than the panel waits, so the panel can report an error while the restart still completes. Check the node status after half a minute. If it is still down, press **Save** again.
+
+A save with real edits is refused while user changes are pending. An API call with an empty config also counts as a plain restart; it loads the file from disk.
+
+### Keepalive
 
 Marzgo accepts the `grpcio` (plaintext) panel's keepalive pings every eight seconds. Earlier versions answered them with a `too_many_pings` GOAWAY, which disconnected the panel and delayed user changes until its next traffic poll. Marzgo also pings idle panel connections after 30 seconds and closes them after 10 more seconds without a reply, so a panel connection that vanished without a TCP close is noticed.
 

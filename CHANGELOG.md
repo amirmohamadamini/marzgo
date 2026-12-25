@@ -4,6 +4,20 @@ Marzgo follows [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor
 
 To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y.Z` tag on that commit. CI tests the tag, publishes the `X.Y.Z` and `X.Y` Docker images, and creates the GitHub release with Linux binaries and the notes from this file.
 
+## [Unreleased]
+
+This release fixes recovery problems found in an audit of the node.
+
+- Migration: a dropped SSH session no longer leaves both nodes stopped. The script finishes the switch, or restores the Python node if Marzgo does not start.
+- Logs the last 20 lines of Xray's output when Xray exits at startup, and one warning when a running Xray stops. [INSTALL.md](INSTALL.md#show-why-xray-rejects-a-config) shows how to see why a config test fails.
+- Keeps serving a panel that resynced after a silent network drop. The late end of its old connection no longer triggers the 13-second refusal.
+- Limits each membership retry pass to five seconds, so an Xray that stops answering no longer blocks panel updates for hours. Pressing **Save** on an unchanged config now restarts such an Xray. Saves with edits still wait for pending user changes. See [OPERATIONS.md](OPERATIONS.md#xray-runs-but-does-not-answer).
+- Restores users with eight parallel workers after a failed recovery too, instead of one at a time.
+- Adds a user to every inbound that accepts it. One rejecting inbound no longer blocks the ones after it.
+- Prints a stack trace if the node in the Docker image crashes.
+- Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.
+- The manual migration steps in INSTALL.md keep the retry count of an `on-failure` restart policy.
+
 ## [0.1.2] - 2026-12-08
 
 This patch rebuilds Marzgo with Go 1.26.12 to pick up the Go security fixes released on 2026-12-08. Marzgo's own code is unchanged.
