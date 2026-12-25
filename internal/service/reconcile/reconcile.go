@@ -20,6 +20,10 @@ var (
 	ErrNotFound  = errors.New("backend account does not exist")
 )
 
+// restoreLimit bounds how long one user restore after a process replacement
+// holds the lock. A working Xray restores 10,000 users in a few seconds.
+const restoreLimit = 30 * time.Second
+
 type Backend interface {
 	Add(context.Context, domain.User, string) error
 	Remove(context.Context, domain.User, string) error
@@ -170,6 +174,10 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running, plain f
 	previous := r.users
 	oldKnown := r.known
 	err := replace(lifetime, func(tags []string) error {
+		// Users that are still unresolved at the limit go to the retry worker.
+		// Reaching it with confirmed users left fails the replacement.
+		restore, cancel := context.WithTimeout(lifetime, restoreLimit)
+		defer cancel()
 		r.known = make(map[string]struct{}, len(tags))
 		for _, tag := range tags {
 			r.known[tag] = struct{}{}
@@ -208,7 +216,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running, plain f
 			confirmed = append(confirmed, id)
 		}
 		slices.Sort(confirmed)
-		if err := r.replay(lifetime, confirmed, true); err != nil {
+		if err := r.replay(restore, confirmed, true); err != nil {
 			return err
 		}
 		for _, want := range partial {
@@ -217,7 +225,7 @@ func (r *Reconciler) Restart(request, lifetime context.Context, running, plain f
 		// During replacement, an already-rejected credential must
 		// not keep other users offline. Preserve its intent for correction.
 		slices.Sort(unresolved)
-		if err := r.replay(lifetime, unresolved, false); err != nil {
+		if err := r.replay(restore, unresolved, false); err != nil {
 			slog.Warn("Unresolved user after Xray replacement", "error", err)
 		}
 		return lifetime.Err()

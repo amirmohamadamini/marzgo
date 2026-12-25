@@ -168,6 +168,8 @@ After a short network outage the `grpclib` (mutual TLS) panel can reconnect with
 
 If Xray is alive but its management API hangs, user changes stay pending and Marzgo retries them in passes of at most five seconds. To recover, open the node's Xray config in the panel and press **Save** without changing anything. Marzgo then stops the old process, starts a new one and restores users from memory. The restart takes about ten seconds, longer than the panel waits, so the panel can report an error while the restart still completes. Check the node status after half a minute. If it is still down, press **Save** again.
 
+If the new Xray freezes as well, restoring users stops after 30 seconds at most. Users that were already waiting for a retry stay queued. If working users could not be restored, the restart counts as failed and Marzgo starts the last working config again.
+
 A save with real edits is refused while user changes are pending. An API call with an empty config also counts as a plain restart; it loads the file from disk.
 
 ### Keepalive

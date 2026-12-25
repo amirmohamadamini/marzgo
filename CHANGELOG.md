@@ -13,6 +13,7 @@ This release fixes recovery problems found in an audit of the node.
 - Keeps serving a panel that resynced after a silent network drop. The late end of its old connection no longer triggers the 13-second refusal.
 - Limits each membership retry pass to five seconds, so an Xray that stops answering no longer blocks panel updates for hours. Pressing **Save** on an unchanged config now restarts such an Xray. Saves with edits still wait for pending user changes. See [OPERATIONS.md](OPERATIONS.md#xray-runs-but-does-not-answer).
 - Restores users with eight parallel workers after a failed recovery too, instead of one at a time.
+- Limits restoring users after an Xray restart to 30 seconds, so a new Xray that freezes too cannot block the node for many minutes. Users that were not reached are retried.
 - Adds a user to every inbound that accepts it. One rejecting inbound no longer blocks the ones after it.
 - Prints a stack trace if the node in the Docker image crashes.
 - Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.

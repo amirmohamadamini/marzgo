@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -178,6 +179,101 @@ func TestFrozenBackendRetryReleasesLock(t *testing.T) {
 			}
 			r.unlock()
 			time.Sleep(10 * time.Second)
+		}
+	})
+}
+
+// recoveringBackend answers after delay, or not at all while it is frozen.
+type recoveringBackend struct {
+	frozen    atomic.Bool
+	delay     time.Duration
+	installed atomic.Int32
+}
+
+func (b *recoveringBackend) Add(ctx context.Context, u domain.User, tag string) error {
+	if b.frozen.Load() {
+		return frozenBackend{}.call(ctx)
+	}
+	select {
+	case <-time.After(b.delay):
+		b.installed.Add(1)
+		return nil
+	case <-ctx.Done():
+		return errors.Join(ErrUncertain, ctx.Err())
+	}
+}
+func (b *recoveringBackend) Remove(context.Context, domain.User, string) error { return ErrNotFound }
+
+func manyUsers(n int) []domain.User {
+	users := make([]domain.User, n)
+	for i := range users {
+		users[i] = domain.User{ID: uint32(i + 1), Key: "key", Tags: []string{"one"}}
+	}
+	return users
+}
+
+// The new Xray can freeze too. Restoring users must release the lock, and the
+// retry worker must finish the users that were not reached.
+func TestRestoreReleasesLockWhenNewBackendFreezes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 2000
+		b := new(recoveringBackend)
+		b.frozen.Store(true)
+		r := New(b, map[string]struct{}{"one": {}})
+		snapshot, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := r.ApplySnapshot(snapshot, manyUsers(size)); !IsUncertain(err) {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		requireOK(t, r.Restart(t.Context(), t.Context(), up, up, func(_ context.Context, replay func([]string) error) error {
+			return replay([]string{"one"})
+		}))
+		if held := time.Since(start); held > restoreLimit {
+			t.Fatalf("restoring users held the lock for %v", held)
+		}
+		if len(r.deferred) != size {
+			t.Fatalf("%d users scheduled for retry, want %d", len(r.deferred), size)
+		}
+
+		b.frozen.Store(false)
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		go r.RunRetries(ctx)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if n := b.installed.Load(); n != size || len(r.deferred) != 0 {
+			t.Fatalf("retries installed %d users and left %d, want all %d", n, len(r.deferred), size)
+		}
+	})
+}
+
+// Confirmed users that crawl through without a single timeout count against
+// the same limit. The restart fails, and the next recovery restores them.
+func TestRestoreLimitCoversConfirmedUsers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 2000
+		b := new(recoveringBackend)
+		r := New(b, map[string]struct{}{"one": {}})
+		requireOK(t, r.ApplySnapshot(t.Context(), manyUsers(size)))
+		restart := func() error {
+			return r.Restart(t.Context(), t.Context(), down, down, func(_ context.Context, replay func([]string) error) error {
+				b.installed.Store(0)
+				return replay([]string{"one"})
+			})
+		}
+		b.delay = 4 * time.Second
+		start := time.Now()
+		if err := restart(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("got %v, want the restore limit", err)
+		}
+		if held := time.Since(start); held > restoreLimit {
+			t.Fatalf("restoring users held the lock for %v", held)
+		}
+		b.delay = 0
+		requireOK(t, restart())
+		if n := b.installed.Load(); n != size || len(r.deferred) != 0 {
+			t.Fatalf("recovery installed %d users and deferred %d, want all %d", n, len(r.deferred), size)
 		}
 	})
 }
