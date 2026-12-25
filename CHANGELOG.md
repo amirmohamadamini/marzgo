@@ -6,7 +6,30 @@ To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y
 
 ## [Unreleased]
 
-This release fixes recovery problems found in an audit of the node.
+## [0.1.3] - 2026-12-26
+
+This release fixes security and recovery problems found in two audits of the node. Unlike a usual patch release, some fixes change how a node behaves, so read the next section before you update. Update every node, first those that run with `INSECURE=true`.
+
+### Changed behavior
+
+- With `INSECURE=true`, proxy users can no longer connect to the `SERVICE_PORT` number on any host. The outbound tag `marzgo-panel-port-blocked` is reserved in this mode. The node rejects a config that uses it, or that has a balancer whose `selector` is a prefix of it, such as `""`. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
+- The panel port accepts at most 64 open connections from one IP address, and closes connections that do not finish the handshake within 10 seconds. A panel normally uses one connection. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
+- A user update that names an unknown inbound tag is applied without that tag, instead of being rejected as a whole. If it names only unknown tags, the user loses access to every inbound.
+- After a timed-out Xray call to add a user, restoring that user takes a few seconds longer.
+- Migration pauses the old container while its data is copied, which freezes proxy traffic for that moment. It stops if the data contains device files or other special files.
+
+### Security
+
+- Proxy users can no longer reach the plaintext panel port of a node with `INSECURE=true` through Xray, which gave them full control of the node.
+- The Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`. The Docker install step in docs/installation.md does the same with its script.
+- During migration, a compromised old container can no longer make root copy other host files, or pass on a device file that gives access to the host's disk. This covers the script and the manual guides. The guides also refuse a server certificate or key that is not a regular file.
+- The systemd unit in INSTALL.md sets `PrivateDevices=true`. On an existing node without Docker, add that line below `PrivateTmp=true` in `/etc/systemd/system/marzgo.service`, then run `systemctl daemon-reload && systemctl restart marzgo`.
+- A rotated key or a removed inbound takes effect at once, even if the same update names an unknown inbound tag.
+- Fixes several ways in which lost or late panel messages could keep or restore a revoked user. A second panel stream does not hide lost updates, waiting updates of an old connection are canceled when the panel resyncs, and a slow user snapshot does not undo changes that arrived during its upload.
+- After a timed-out Xray call to add a user, Marzgo removes that user twice, with a delay, because Xray can still run the late call.
+- One address can no longer hold an unlimited number of connections to the panel port before login.
+
+### Fixes
 
 - Migration: a dropped SSH session no longer leaves both nodes stopped. The script finishes the switch, or restores the Python node if Marzgo does not start. `--rollback` also finishes after a dropped session.
 - Logs the last 20 lines of Xray's output when Xray exits at startup, without lines from the process before it, and one warning when a running Xray stops. [INSTALL.md](INSTALL.md#show-why-xray-rejects-a-config) shows how to see why a config test fails.
@@ -19,13 +42,6 @@ This release fixes recovery problems found in an audit of the node.
 - Updates `golang.org/x/net` to v0.65.0 and pins the GitHub Actions used in CI to commits.
 - Builds the published images and release binaries without the CI cache that the test jobs share.
 - The manual migration steps in INSTALL.md keep the retry count of an `on-failure` restart policy.
-- Security: with `INSECURE=true`, proxy users can no longer reach the plaintext panel port through Xray. This blocks that port number on every host for proxy users. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
-- Security: the Xray install step in INSTALL.md downloads into a private directory and stops if a download or the checksum fails. It no longer trusts files that another local user could place in `/tmp`. The Docker install step in docs/installation.md does the same with its script.
-- Security: the migration script and the manual guides pause the old container while its data is copied, so a compromised container can no longer make root copy other host files. Proxy traffic freezes for that moment. The guides also refuse a server certificate or key that is not a regular file.
-- Security: a user update that names an unknown inbound tag no longer loses its other changes. The node logs and ignores that tag, so a rotated key or a removed inbound takes effect at once.
-- Security: lost or late panel messages can no longer keep or restore a revoked user. A second panel stream does not hide lost updates, waiting updates of an old connection are canceled when the panel resyncs, and a slow user snapshot does not undo changes that arrived during its upload.
-- Security: after a timed-out Xray call to add a user, Marzgo removes that user twice, with a delay, because Xray can still run the late call. Restoring such a user takes a few seconds longer.
-- Security: the panel port closes connections that do not finish the handshake within 10 seconds, and accepts at most 64 open connections from one IP address. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
 
 ## [0.1.2] - 2026-12-08
 
@@ -62,6 +78,7 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - `marzgo -version` prints the release, and the startup log reports it.
 - Install, migration and rollback guides in [INSTALL.md](INSTALL.md), [README.md](README.md) and [OPERATIONS.md](OPERATIONS.md).
 
+[0.1.3]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.3
 [0.1.2]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.0
