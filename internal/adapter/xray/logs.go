@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,6 +37,19 @@ func (l *processLogs) publish(line string) {
 		default: // The Python runner drops new arrivals for a full reader.
 		}
 	}
+}
+
+// last returns up to n of the most recent nonempty lines.
+func (l *processLogs) last(n int) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var lines []string
+	for _, line := range l.tail {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines[max(0, len(lines)-n):]
 }
 
 // stream snapshots the tail and registers for live output in one critical section.

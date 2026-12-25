@@ -82,10 +82,15 @@ func (s *Server) WatchBackend(autoRestart bool, interval time.Duration, health f
 	s.retries.Go(func() {
 		delay := interval
 		var retry <-chan time.Time
+		wasRunning := false
 		for {
 			exited := s.backend.Exited()
 			running := s.backend.Running()
 			health(running)
+			if wasRunning && !running {
+				slog.Warn("Xray stopped running")
+			}
+			wasRunning = running
 			if running {
 				delay, retry = interval, nil
 			} else {

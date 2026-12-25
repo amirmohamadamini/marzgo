@@ -1,8 +1,11 @@
 package panel
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -66,6 +69,57 @@ func TestWatchBackendRetries(t *testing.T) {
 		if !healthy.Load() || b.attempts.Load() != 2 {
 			t.Fatalf("after retry: healthy=%v attempts=%d", healthy.Load(), b.attempts.Load())
 		}
+	})
+}
+
+// crashWarnings counts crash reports in the default log output.
+type crashWarnings struct{ atomic.Int32 }
+
+func (w *crashWarnings) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte("Xray stopped running")) {
+		w.Add(1)
+	}
+	return len(line), nil
+}
+
+func TestWatchBackendLogsOneWarningPerCrash(t *testing.T) {
+	var logged crashWarnings
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	synctest.Test(t, func(t *testing.T) {
+		b := &watcherBackend{exited: make(chan struct{}), running: true}
+		b.restart = func(_ context.Context, _ string, replay func([]string) error) error {
+			return replay([]string{"one"})
+		}
+		s, err := New(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.WatchBackend(true, time.Second, func(bool) {})
+		synctest.Wait()
+		warnings := func(want int32) {
+			t.Helper()
+			synctest.Wait()
+			if got := logged.Load(); got != want {
+				t.Fatalf("%d crash warnings, want %d", got, want)
+			}
+		}
+		if _, err := s.RestartBackend(t.Context(), &panelpb.RestartBackendRequest{BackendName: "xray"}); err != nil {
+			t.Fatal(err)
+		}
+		warnings(0)
+		b.running = false
+		close(b.exited)
+		warnings(1)
+		time.Sleep(10 * time.Second) // The first recovery fails and the second succeeds.
+		if b.attempts.Load() != 2 {
+			t.Fatalf("recovery attempts = %d", b.attempts.Load())
+		}
+		warnings(1)
+		b.running = false
+		close(b.exited)
+		warnings(2)
 	})
 }
 

@@ -218,6 +218,11 @@ func (m *Managed) launch(ctx context.Context, cfg []byte) error {
 		}
 		select {
 		case <-done:
+			// The reason is only in Xray's output. Keep it in the node log:
+			// the returned error can reach the panel.
+			for _, line := range m.logs.last(20) {
+				slog.Error("Xray output before startup exit", "line", line)
+			}
 			return fmt.Errorf("Xray exited before API readiness (%v)", cmd.ProcessState)
 		case <-ctx.Done():
 			return fmt.Errorf("Xray API readiness: %w", ctx.Err())
