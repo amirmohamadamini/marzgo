@@ -194,6 +194,12 @@ func (b *recoveringBackend) Add(ctx context.Context, u domain.User, tag string) 
 	if b.frozen.Load() {
 		return frozenBackend{}.call(ctx)
 	}
+	// Go 1.26 can crash under -race when several goroutines of a synctest
+	// bubble poll timers that have already expired, as time.After(0) does.
+	if b.delay == 0 {
+		b.installed.Add(1)
+		return nil
+	}
 	select {
 	case <-time.After(b.delay):
 		b.installed.Add(1)
