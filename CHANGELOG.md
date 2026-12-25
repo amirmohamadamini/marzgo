@@ -24,6 +24,7 @@ This release fixes recovery problems found in an audit of the node.
 - Security: a user update that names an unknown inbound tag no longer loses its other changes. The node logs and ignores that tag, so a rotated key or a removed inbound takes effect at once.
 - Security: lost or late panel messages can no longer keep or restore a revoked user. A second panel stream does not hide lost updates, waiting updates of an old connection are canceled when the panel resyncs, and a slow user snapshot does not undo changes that arrived during its upload.
 - Security: after a timed-out Xray call to add a user, Marzgo removes that user twice, with a delay, because Xray can still run the late call. Restoring such a user takes a few seconds longer.
+- Security: the panel port closes connections that do not finish the handshake within 10 seconds, and accepts at most 64 open connections from one IP address. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
 
 ## [0.1.2] - 2026-12-08
 

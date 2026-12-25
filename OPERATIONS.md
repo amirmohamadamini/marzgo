@@ -26,6 +26,8 @@ Compose gives Marzgo and Xray only `NET_BIND_SERVICE` so they can listen on port
 
 The management gRPC server accepts incoming messages up to 256 MiB. A plaintext listener outside loopback logs a warning on startup because any client reaching it can issue management requests.
 
+The panel port closes a connection that has not finished its TLS and HTTP/2 handshake after 10 seconds. It accepts at most 64 open connections from one IP address and logs a warning when it refuses more. A panel normally uses one. If the panel reaches the node through a proxy or NAT, everything behind that address shares the limit.
+
 With `INSECURE=true`, Marzgo also keeps proxy users away from the panel port. Xray runs on the same host, so a user could otherwise connect through the proxy to the node's own address and control the node. Marzgo adds a routing rule to the running Xray config, ahead of your own rules, that drops TCP and UDP traffic to `SERVICE_PORT`. It matches the port alone, so proxy users cannot reach that port number on any host, not only on the node. Choose a `SERVICE_PORT` that your users do not need. The saved config and the panel editor do not show the rule. The outbound tag `marzgo-panel-port-blocked` is reserved in this mode, and a config that uses it is rejected. So is a balancer whose `selector` is a prefix of that tag, such as `""` or `"marz"`, because it would send part of its traffic to the blocked outbound. List your outbound tags in the selector instead. With TLS, routing stays as you wrote it. The rule does not replace the firewall: other clients that reach the port still have full control.
 
 ## Migrate an existing Python node

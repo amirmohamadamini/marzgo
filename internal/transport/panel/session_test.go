@@ -3,9 +3,12 @@ package panel
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc"
@@ -380,6 +383,123 @@ func TestStalePanelStreamForcesResync(t *testing.T) {
 	clock.Add(time.Hour)
 	poll(resynced, codes.OK)
 	poll(resynced, codes.OK)
+}
+
+// memoryListener hands out connections that work with a fake clock.
+type memoryListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+}
+
+func (l *memoryListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *memoryListener) Close() error { close(l.done); return nil }
+
+func (*memoryListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func TestSilentConnectionIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(&testBackend{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		listen := &memoryListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		rpc := s.GRPCServer()
+		go rpc.Serve(s.Listener(listen))
+		defer rpc.Stop()
+		silent, node := net.Pipe()
+		defer silent.Close()
+		start := time.Now()
+		listen.conns <- node
+		if _, err := io.Copy(io.Discard, silent); err != nil {
+			t.Fatal(err)
+		}
+		if waited := time.Since(start); waited != handshakeTimeout {
+			t.Fatalf("closed after %v, want %v", waited, handshakeTimeout)
+		}
+		synctest.Wait()
+		if len(s.session.conns) != 0 || len(s.session.perIP) != 0 {
+			t.Fatal("closed connection keeps its slot")
+		}
+	})
+}
+
+type remoteConn struct {
+	net.Conn
+	remote string
+}
+
+func (c remoteConn) RemoteAddr() net.Addr {
+	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort(c.remote))
+}
+
+func TestConnectionLimitPerAddress(t *testing.T) {
+	s := newSession(nil)
+	listen := &memoryListener{conns: make(chan net.Conn, 1), done: make(chan struct{})}
+	defer listen.Close()
+	limited := (&Server{session: s}).Listener(listen)
+	accepted := make(chan net.Conn)
+	go func() {
+		for {
+			conn, err := limited.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- conn
+		}
+	}()
+	// open returns nil if the node refused the connection.
+	open := func(remote string) net.Conn {
+		t.Helper()
+		client, node := net.Pipe()
+		t.Cleanup(func() { client.Close() })
+		listen.conns <- remoteConn{node, remote}
+		refused := make(chan struct{})
+		go func() {
+			client.Read(make([]byte, 1))
+			close(refused)
+		}()
+		select {
+		case conn := <-accepted:
+			return conn
+		case <-refused:
+			return nil
+		}
+	}
+	var conns []net.Conn
+	for i := range maxConnsPerIP {
+		conn := open(fmt.Sprintf("192.0.2.1:%d", 1000+i))
+		if conn == nil {
+			t.Fatalf("refused connection %d", i+1)
+		}
+		conns = append(conns, conn)
+	}
+	// The same address in its IPv6 form does not get a second allowance.
+	for _, remote := range []string{"192.0.2.1:2000", "[::ffff:192.0.2.1]:2000"} {
+		if open(remote) != nil {
+			t.Fatalf("accepted %s over the limit", remote)
+		}
+	}
+	if open("192.0.2.2:1000") == nil {
+		t.Fatal("one address blocked another")
+	}
+	// Closing twice, as grpc-go can, frees one slot.
+	conns[0].Close()
+	conns[0].Close()
+	if open("192.0.2.1:3000") == nil {
+		t.Fatal("slot was not released")
+	}
+	if open("192.0.2.1:3001") != nil {
+		t.Fatal("slot was released twice")
+	}
 }
 
 func waitFor(t *testing.T, done func() bool) {

@@ -2,8 +2,10 @@ package panel
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -34,6 +36,14 @@ const (
 	quarantine = 13 * time.Second
 )
 
+// Anyone who reaches the panel port can open connections before logging in.
+// The panel uses one connection, plus lost ones that take 40 seconds to time
+// out. A total limit would let one attacker lock the panel out.
+const (
+	handshakeTimeout = 10 * time.Second
+	maxConnsPerIP    = 64
+)
+
 type session struct {
 	now   func() time.Time
 	users *reconcile.Reconciler
@@ -44,7 +54,9 @@ type session struct {
 	detached bool                             // a SyncUsers stream ended without a resync since
 	pollAt   time.Time                        // first usage poll since detaching
 	until    time.Time                        // connections are refused until then
-	conns    map[net.Conn]struct{}
+	conns    map[net.Conn]netip.Addr          // open connections by source
+	perIP    map[netip.Addr]int
+	warnedAt time.Time // last warning about a source over its limit
 }
 
 type userStream struct {
@@ -59,7 +71,8 @@ func newSession(users *reconcile.Reconciler) *session {
 		users:   users,
 		streams: make(map[grpc.ServerStream]userStream),
 		uploads: make(map[*reconcile.Upload]string),
-		conns:   make(map[net.Conn]struct{}),
+		conns:   make(map[net.Conn]netip.Addr),
+		perIP:   make(map[netip.Addr]int),
 	}
 }
 
@@ -183,17 +196,34 @@ func (s *session) poll() bool {
 func (s *session) admit(conn net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.now().Before(s.until) {
+	now := s.now()
+	if now.Before(s.until) {
 		return false
 	}
-	s.conns[conn] = struct{}{}
+	var ip netip.Addr
+	if address, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		ip = address.AddrPort().Addr().Unmap()
+	}
+	if s.perIP[ip] >= maxConnsPerIP {
+		if now.Sub(s.warnedAt) >= time.Minute {
+			s.warnedAt = now
+			slog.Warn("Refused a panel connection: too many open from this address", "address", ip, "limit", maxConnsPerIP)
+		}
+		return false
+	}
+	s.conns[conn] = ip
+	s.perIP[ip]++
 	return true
 }
 
 func (s *session) forget(conn net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ip := s.conns[conn]
 	delete(s.conns, conn)
+	if s.perIP[ip]--; s.perIP[ip] == 0 {
+		delete(s.perIP, ip)
+	}
 }
 
 // Listener wraps the panel listener so the node can close panel

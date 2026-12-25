@@ -17,7 +17,7 @@ import (
 // GRPCServer registers the inherited service and observes the transport result
 // of unary responses. Its caller owns Serve and Stop.
 func (s *Server) GRPCServer(opts ...grpc.ServerOption) *grpc.Server {
-	rpc := grpc.NewServer(slices.Concat([]grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.StatsHandler(usageTransport{s})}, keepaliveOptions, opts)...)
+	rpc := grpc.NewServer(slices.Concat([]grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.StatsHandler(usageTransport{s}), grpc.ConnectionTimeout(handshakeTimeout)}, keepaliveOptions, opts)...)
 	panelpb.RegisterMarzServiceServer(rpc, s)
 	return rpc
 }
