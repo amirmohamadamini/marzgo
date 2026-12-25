@@ -113,8 +113,8 @@ func target(data *panelpb.UserData) domain.User {
 
 func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 	ctx := stream.Context()
-	s.session.openStream()
-	defer s.session.closeStream()
+	s.session.openStream(stream)
+	defer s.session.closeStream(stream)
 	for {
 		data, err := stream.Recv()
 		if err == io.EOF {
@@ -143,7 +143,7 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 }
 
 func (s *Server) RepopulateUsers(ctx context.Context, data *panelpb.UsersData) (*panelpb.Empty, error) {
-	s.session.resync()
+	s.session.resync(peerAddress(ctx))
 	users := make([]domain.User, len(data.GetUsersData()))
 	for i, user := range data.GetUsersData() {
 		users[i] = target(user)
