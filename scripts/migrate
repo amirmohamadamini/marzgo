@@ -97,8 +97,9 @@ def copy_data(container, directory, target):
         interrupted.append(True)
 
     # No signal may end the script while the container is paused. A dropped SSH
-    # session does not stop the copy. Ctrl+C stops it before the next file.
-    handlers = {signal.SIGHUP: signal.SIG_IGN, signal.SIGINT: interrupt, signal.SIGTERM: interrupt}
+    # session does not stop the copy. Ctrl+C or Ctrl+\ stops it before the next file.
+    handlers = {signal.SIGHUP: signal.SIG_IGN, signal.SIGINT: interrupt,
+                signal.SIGQUIT: interrupt, signal.SIGTERM: interrupt}
     previous = {number: signal.signal(number, handler) for number, handler in handlers.items()}
     try:
         docker("pause", container)
