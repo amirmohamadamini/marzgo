@@ -68,8 +68,8 @@ type session struct {
 	until    time.Time               // connections are refused until then
 	accepted uint64                  // number of the last admitted connection
 	conns    map[net.Conn]netip.Addr // open connections by source
-	perIP    map[netip.Addr]int
-	warnedAt time.Time // last warning about a source over its limit
+	perIP    map[netip.Addr]int      // IPv6 is counted per /64
+	warnedAt time.Time               // last warning about a source over its limit
 }
 
 type userStream struct {
@@ -319,6 +319,10 @@ func (s *session) admit(conn net.Conn) uint64 {
 	var ip netip.Addr
 	if address, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
 		ip = address.AddrPort().Addr().Unmap()
+		if ip.Is6() {
+			// One client usually has a whole /64.
+			ip = netip.PrefixFrom(ip, 64).Masked().Addr()
+		}
 	}
 	if s.perIP[ip] >= maxConnsPerIP {
 		if now.Sub(s.warnedAt) >= time.Minute {

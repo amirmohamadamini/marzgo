@@ -961,7 +961,7 @@ func TestConnectionLimitPerAddress(t *testing.T) {
 			t.Fatalf("accepted %s over the limit", remote)
 		}
 	}
-	if open("192.0.2.2:1000") == nil {
+	if open("192.0.2.2:1000") == nil || open("[::ffff:192.0.2.3]:1000") == nil {
 		t.Fatal("one address blocked another")
 	}
 	// Closing twice, as grpc-go can, frees one slot.
@@ -972,6 +972,26 @@ func TestConnectionLimitPerAddress(t *testing.T) {
 	}
 	if open("192.0.2.1:3001") != nil {
 		t.Fatal("slot was released twice")
+	}
+
+	// One IPv6 client can use every address of its /64.
+	conns = nil
+	for i := range maxConnsPerIP {
+		conn := open(fmt.Sprintf("[2001:db8:0:1:%x::1]:1000", i))
+		if conn == nil {
+			t.Fatalf("refused IPv6 connection %d", i+1)
+		}
+		conns = append(conns, conn)
+	}
+	if open("[2001:db8:0:1:ffff::2]:1000") != nil {
+		t.Fatal("another address of the same /64 got its own allowance")
+	}
+	if open("[2001:db8:0:2::1]:1000") == nil {
+		t.Fatal("one /64 blocked another")
+	}
+	conns[0].Close()
+	if open("[2001:db8:0:1:ffff::2]:1000") == nil {
+		t.Fatal("slot of the /64 was not released")
 	}
 }
 
