@@ -75,7 +75,8 @@ type userStream struct {
 
 type upload struct {
 	*reconcile.Upload
-	conn uint64 // panel connection
+	conn    uint64 // panel connection
+	applied bool
 }
 
 func newSession(users *reconcile.Reconciler) *session {
@@ -180,6 +181,9 @@ func (s *session) endUpload(u *upload) {
 	defer s.mu.Unlock()
 	delete(s.uploads, u)
 	u.End()
+	if !u.applied {
+		s.pollAt = time.Time{} // The panel gets a full grace period to try again.
+	}
 }
 
 // resync records a snapshot attempt. The grpclib panel opens its next
@@ -209,7 +213,9 @@ func (s *session) resync(u *upload) bool {
 }
 
 // poll reports whether a usage poll may proceed. It starts the quarantine
-// when the panel keeps polling without a SyncUsers stream.
+// when the panel keeps polling without a SyncUsers stream. A running snapshot
+// upload is left to finish: closing its connection would only make the panel
+// start over. On a dead connection the keepalive ends it.
 func (s *session) poll() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -217,7 +223,7 @@ func (s *session) poll() bool {
 	if now.Before(s.until) {
 		return false
 	}
-	if !s.detached {
+	if !s.detached || len(s.uploads) > 0 {
 		return true
 	}
 	if s.pollAt.IsZero() {

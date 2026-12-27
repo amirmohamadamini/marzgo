@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -582,6 +583,125 @@ func TestOtherConnectionDoesNotReplacePanel(t *testing.T) {
 	p.send(p.openStream(panel), user(3, "one"))
 	waitFor(t, func() bool { return b.has(2) && b.has(3) })
 	p.pollThrough(panel, codes.OK)
+}
+
+// Closing the connection of a slow upload would only make the panel repeat it.
+func TestQuarantineWaitsForUpload(t *testing.T) {
+	detached := func(t *testing.T) (*sessionPanel, *grpc.ClientConn, panelpb.MarzServiceClient) {
+		p, _ := newSavingPanel(t)
+		lost, first := p.dial()
+		p.resync(first)
+		p.openStream(first)
+		p.drop(lost)
+		conn, panel := p.dial()
+		p.poll(panel, codes.OK)
+		p.fetch(panel)
+		return p, conn, panel
+	}
+	t.Run("finished", func(t *testing.T) {
+		p, conn, panel := detached(t)
+		upload := p.upload(conn)
+		for range 5 {
+			p.pollThrough(panel, codes.OK)
+		}
+		p.finish(upload, codes.OK)
+		p.pollThrough(panel, codes.OK)
+	})
+	t.Run("failed", func(t *testing.T) {
+		p, conn, panel := detached(t)
+		ctx, cancel := context.WithCancel(p.ctx)
+		if _, err := conn.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return p.uploads() == 1 })
+		p.pollThrough(panel, codes.OK)
+		cancel()
+		waitFor(t, func() bool { return p.uploads() == 0 })
+		p.poll(panel, codes.OK) // The grace period starts again.
+		p.clock.Add(staleGrace - time.Second)
+		p.poll(panel, codes.OK)
+		p.clock.Add(time.Second)
+		p.poll(panel, codes.Unavailable)
+	})
+}
+
+// silentConn stops carrying data in either direction, without an error, like a
+// connection whose peer lost its network.
+type silentConn struct {
+	net.Conn
+	silent atomic.Bool
+}
+
+func (c *silentConn) Write(b []byte) (int, error) {
+	if c.silent.Load() {
+		return len(b), nil
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *silentConn) Read(b []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(b)
+		if err != nil || !c.silent.Load() {
+			return n, err
+		}
+	}
+}
+
+func TestDeadUploadDoesNotBlockQuarantine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(&testBackend{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.session.detached = true
+		listen := &memoryListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		rpc := s.GRPCServer()
+		go rpc.Serve(s.Listener(listen))
+		defer rpc.Stop()
+		dial := func() (*silentConn, *grpc.ClientConn) {
+			link := &silentConn{}
+			conn, err := grpc.NewClient("passthrough:node", grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+					client, node := net.Pipe()
+					link.Conn = client
+					listen.conns <- node
+					return link, nil
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return link, conn
+		}
+		poll := func(conn *grpc.ClientConn) codes.Code {
+			_, err := panelpb.NewMarzServiceClient(conn).FetchUsersStats(t.Context(), &panelpb.Empty{})
+			return status.Code(err)
+		}
+		link, dead := dial()
+		defer dead.Close()
+		if _, err := dead.NewStream(t.Context(), &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(s.session.uploads) != 1 {
+			t.Fatal("upload did not start")
+		}
+		link.silent.Store(true)
+		_, panel := dial()
+		defer panel.Close()
+		start := time.Now()
+		for poll(panel) == codes.OK {
+			time.Sleep(time.Second)
+			if time.Since(start) > 2*time.Minute {
+				t.Fatal("a dead upload blocks the forced resync")
+			}
+		}
+		// 40 seconds until the keepalive gives up, then a new grace period.
+		if waited := time.Since(start); waited < 40*time.Second+staleGrace || waited > 45*time.Second+staleGrace {
+			t.Fatalf("refused the panel after %v", waited)
+		}
+	})
 }
 
 // memoryListener hands out connections that work with a fake clock.

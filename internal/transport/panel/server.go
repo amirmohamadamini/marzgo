@@ -160,6 +160,7 @@ func (s *Server) RepopulateUsers(ctx context.Context, data *panelpb.UsersData) (
 	if err := upload.Apply(ctx, users); err != nil {
 		return nil, panelError(ctx, err)
 	}
+	upload.applied = true
 	return &panelpb.Empty{}, nil
 }
 
