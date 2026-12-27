@@ -189,7 +189,7 @@ AUTH_GENERATION_ALGORITHM=xxh128
 EOF
 ```
 
-Use `INSECURE=true` only if the old node used the plaintext `grpcio` backend.
+Use `INSECURE=true` only if the old node used the plaintext `grpcio` backend. If the panel's host also runs a node, [a firewall is not enough](OPERATIONS.md#panel-host-also-runs-a-node) to protect a remote node with `INSECURE=true`.
 
 7️⃣ Check while the old node is still running. Continue only on `node preflight passed`, and make sure the tags in `/var/lib/marzgo/xray_config.json` match the ones you wrote down.
 
@@ -400,9 +400,9 @@ systemctl disable --now marzgo && docker start "$old_container" && docker update
 
 ## Connect the panel
 
-1️⃣ Open TCP **5566** to the panel's IP, and your proxy ports (such as 2086) to clients, in the server firewall and the provider's firewall.
+1️⃣ Open TCP **5566** to the panel's IP, and your proxy ports (such as 2086) to clients, in the server firewall and the provider's firewall. If the panel's host also runs a node, read [these two rules](OPERATIONS.md#panel-host-also-runs-a-node) first.
 
-2️⃣ In Marzneshin, go to **Nodes → Add Node**: enter the server IP, **Port** `5566`, **Connection Backend** `grpclib`. It should turn healthy and show your inbound tags.
+2️⃣ In Marzneshin, go to **Nodes → Add Node**: enter the server IP (`127.0.0.1` if the node runs on the panel's host), **Port** `5566`, **Connection Backend** `grpclib`. It should turn healthy and show your inbound tags.
 
 3️⃣ In **Hosts**, set each new inbound's address to the domain or IP clients use. Add the inbound to a service and the service to a test user.
 

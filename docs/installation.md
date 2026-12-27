@@ -57,7 +57,7 @@ In this fresh checkout, create `/root/marzgo/.env` with the following command. I
 printf '%s\n' 'SERVICE_PORT=5566' > .env
 ```
 
-Allow inbound TCP `5566` from the panel host in the node firewall and any provider firewall. Allow clients to reach the configured proxy ports, including TCP `2086` if you use the example. Compose uses host networking.
+Allow inbound TCP `5566` from the panel host in the node firewall and any provider firewall. Allow clients to reach the configured proxy ports, including TCP `2086` if you use the example. Compose uses host networking. If the panel's host also runs a node, read [these two rules](../OPERATIONS.md#panel-host-also-runs-a-node).
 
 ## 6️⃣ Check and start the node
 
