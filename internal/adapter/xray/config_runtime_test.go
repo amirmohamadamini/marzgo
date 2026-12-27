@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"marzgo/internal/service/discovery"
@@ -140,6 +141,49 @@ func TestRuntimeConfigBlocksPanelPort(t *testing.T) {
 	} {
 		if _, err := configure(source, 5566); err == nil {
 			t.Errorf("accepted %s", source)
+		}
+	}
+}
+
+// Xray applies addressPortStrategy after routing, so a DNS record could lead
+// around the rule for the panel port.
+func TestRuntimeConfigRejectsPortFromDNS(t *testing.T) {
+	configure := func(outbound string, port uint16) error {
+		fields, err := discovery.DecodeSource([]byte(`{"outbounds":[{"protocol":"freedom"},` + outbound + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return configureRuntime(fields, "/tmp/test/api.sock", port)
+	}
+	withStrategy := func(strategy string) string {
+		return `{"protocol":"freedom","streamSettings":{"sockopt":{"addressPortStrategy":` + strategy + `}}}`
+	}
+	// The names are those of Xray 26.6.27, which ignores their case.
+	for _, strategy := range []string{"SrvPortOnly", "SrvPortAndAddress", "TxtPortOnly", "TxtPortAndAddress", "txtportandaddress", "SRVPORTONLY"} {
+		outbound := withStrategy(`"` + strategy + `"`)
+		if err := configure(outbound, 5566); err == nil || !strings.Contains(err.Error(), "streamSettings.sockopt.addressPortStrategy") {
+			t.Errorf("%s: got %v", strategy, err)
+		}
+		if err := configure(outbound, 0); err != nil {
+			t.Errorf("%s with TLS: %v", strategy, err)
+		}
+	}
+	for _, outbound := range []string{
+		withStrategy(`"none"`), withStrategy(`"None"`), withStrategy(`""`), withStrategy(`null`),
+		withStrategy(`"SrvAddressOnly"`), withStrategy(`"TxtAddressOnly"`), withStrategy(`"txtaddressonly"`),
+		`{"streamSettings":null}`, `{"streamSettings":{}}`, `{"streamSettings":{"sockopt":null}}`, `{"streamSettings":{"sockopt":{"mark":1}}}`,
+	} {
+		if err := configure(outbound, 5566); err != nil {
+			t.Errorf("rejected %s: %v", outbound, err)
+		}
+	}
+	for _, outbound := range []string{
+		`{"StreamSettings":{"sockopt":{"addressPortStrategy":"TxtPortOnly"}}}`,
+		`{"streamSettings":{"sockOpt":{"addressPortStrategy":"TxtPortOnly"}}}`,
+		`{"streamSettings":{"sockopt":{"AddressPortStrategy":"TxtPortOnly"}}}`,
+	} {
+		if err := configure(outbound, 5566); err == nil {
+			t.Errorf("accepted %s", outbound)
 		}
 	}
 }
