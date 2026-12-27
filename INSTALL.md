@@ -58,6 +58,7 @@ services:
       SSL_KEY_FILE: ${SSL_KEY_FILE:-/var/lib/marznode/server.key}
       SSL_CERT_FILE: ${SSL_CERT_FILE:-/var/lib/marznode/server.cert}
       SSL_CLIENT_CERT_FILE: ${SSL_CLIENT_CERT_FILE:-/var/lib/marznode/client.pem}
+      SSL_CERT_HOSTS: ${SSL_CERT_HOSTS:-}
       DEBUG: ${DEBUG:-false}
     volumes:
       - ${MARZGO_DATA_DIR:-/var/lib/marznode}:/var/lib/marznode
@@ -286,6 +287,7 @@ XRAY_CONFIG_PATH=/var/lib/marznode/xray_config.json
 SSL_CLIENT_CERT_FILE=/var/lib/marznode/client.pem
 SSL_CERT_FILE=/var/lib/marznode/server.cert
 SSL_KEY_FILE=/var/lib/marznode/server.key
+SSL_CERT_HOSTS=
 XRAY_RESTART_ON_FAILURE=true
 XRAY_RESTART_ON_FAILURE_INTERVAL=2
 EOF
@@ -370,6 +372,7 @@ XRAY_CONFIG_PATH=/var/lib/marzgo/xray_config.json
 SSL_CLIENT_CERT_FILE=/var/lib/marzgo/client.pem
 SSL_CERT_FILE=/var/lib/marzgo/server.cert
 SSL_KEY_FILE=/var/lib/marzgo/server.key
+SSL_CERT_HOSTS=
 XRAY_RESTART_ON_FAILURE=true
 XRAY_RESTART_ON_FAILURE_INTERVAL=2
 EOF
@@ -443,6 +446,8 @@ If your checkout already uses Compose project `marzgo-go`, complete [steps 1–2
 | Problem | What to check |
 | --- | --- |
 | Node stays disconnected in the panel | Port 5566 open to the panel? `client.pem` is the full panel certificate? Backend set to `grpclib`? |
+| `cannot read this file` in the log | Run the `chown` command from the error line. After `marzneshin node-tls`, see [Marzgo as the local node](OPERATIONS.md#marzgo-as-the-local-node-of-the-panel). |
+| Panel shows that the certificate changed | If you expected the change, [compare the fingerprint and accept the certificate](OPERATIONS.md#node-certificate). |
 | `-check` fails | Read the error line. Usually a bad JSON config, a missing file or a file the node user can't read. |
 | `Xray config test: exit status N` | [Show the reason](#show-why-xray-rejects-a-config) on the node. |
 | `Xray exited before API readiness` | Read the `Xray output before startup exit` lines just above it in the node log, for example `address already in use`. |

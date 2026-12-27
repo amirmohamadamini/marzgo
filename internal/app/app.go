@@ -54,17 +54,27 @@ func transport(check bool) ([]grpc.ServerOption, error) {
 	if trustedPath == "" {
 		return nil, errors.New("TLS requires SSL_CLIENT_CERT_FILE")
 	}
+	hosts, err := certificateHosts(env("SSL_CERT_HOSTS", ""))
+	if err != nil {
+		return nil, err
+	}
 	trusted, err := os.ReadFile(trustedPath)
 	if err != nil {
-		return nil, fmt.Errorf("load SSL_CLIENT_CERT_FILE: %w", err)
+		return nil, fmt.Errorf("load SSL_CLIENT_CERT_FILE: %w", explainUnreadable(err))
 	}
 	certFile, keyFile := env("SSL_CERT_FILE", "./ssl_cert.pem"), env("SSL_KEY_FILE", "./ssl_key.pem")
 	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if errors.Is(err, os.ErrNotExist) {
-		pair, err = generateKeyPair(certFile, keyFile, check)
+		pair, err = generateKeyPair(certFile, keyFile, hosts, check)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load SSL_CERT_FILE and SSL_KEY_FILE: %w", err)
+		return nil, fmt.Errorf("load SSL_CERT_FILE and SSL_KEY_FILE: %w", explainUnreadable(err))
+	}
+	// The panel can refuse a certificate it does not know, so only the operator
+	// may replace an existing one.
+	if missing := missingHosts(pair.Leaf, hosts); len(missing) != 0 {
+		slog.Warn("The existing node certificate lacks names from SSL_CERT_HOSTS and was kept. To replace it, move the file away, restart the node and accept the new certificate in the panel. See OPERATIONS.md, section Node certificate.",
+			"file", certFile, "missing", strings.Join(missing, ","))
 	}
 	credentials, err := panel.NewTLSCredentials(pair, trusted)
 	if err != nil {

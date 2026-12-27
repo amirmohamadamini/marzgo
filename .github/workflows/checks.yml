@@ -66,13 +66,18 @@ jobs:
             run: '^(TestPanelConfigEdit|TestPanelMembership)$'
           - shard: rest
             skip: '^(TestStandaloneNode|TestStandaloneTransports|TestPanelConfigEdit|TestPanelMembership)$'
+          # Only this panel fork checks node certificates.
+          - shard: certificate
+            run: '^TestPanelCertificateCheck$'
+            panel: amirmohamadamini/marzneshin
+            panel-ref: b6d5e017ecafbacb0099022d2ff6c7f19ac6f281
     name: panel-test (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: marzneshin/marzneshin
-          ref: d3b25e23c4977c63eacc6aca591e0cdf0c2bcd68
+          repository: ${{ matrix.panel || 'marzneshin/marzneshin' }}
+          ref: ${{ matrix.panel-ref || 'd3b25e23c4977c63eacc6aca591e0cdf0c2bcd68' }}
           path: .fixtures/panel
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

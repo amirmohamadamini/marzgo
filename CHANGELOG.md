@@ -6,6 +6,21 @@ To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y
 
 ## [Unreleased]
 
+Existing nodes need no new settings, no new certificate and no action in the panel.
+
+### Added
+
+- `SSL_CERT_HOSTS` puts DNS names and IP addresses into a newly generated node certificate. A panel with `NODE_TLS_CA_FILE` needs them. An existing certificate is never replaced. If it lacks a name, the node logs how to replace it. See [OPERATIONS.md](OPERATIONS.md#certificate-with-a-host-name).
+
+### Fixes
+
+- If the node's user may not read a management TLS file, the error names the file, the UID and the `chown` command that fixes it. This happens after `marzneshin node-tls`, which can save `client.pem` for root only.
+
+### Documentation
+
+- Explains how the Marzneshin fork checks node certificates, how to move a node to a certificate with a host name, and how to use `marzneshin node-tls` with Marzgo. See [OPERATIONS.md](OPERATIONS.md#node-certificate).
+- The advice to restart the panel after a failed config save applies to the original Marzneshin panel. The fork fixed this bug in v0.8.2.
+
 ## [0.1.4] - 2026-12-27
 
 This release fixes problems found in an independent audit of 0.1.3. The most important one could leave a disabled user with access. Update every node. Nodes that use TLS are affected too.

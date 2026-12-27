@@ -14,6 +14,7 @@ Set overrides in the checkout’s `.env` or export them before running Compose. 
 | `INSECURE` | `false` | Set `true` with the panel’s `grpcio` backend for a deployment that uses plaintext on a trusted network path. Keep the listener restricted to that path. |
 | `AUTH_GENERATION_ALGORITHM` | `xxh128` | Match the panel’s value. Set `plain` only if the panel uses PLAIN credentials. |
 | `SSL_CERT_FILE`, `SSL_KEY_FILE`, `SSL_CLIENT_CERT_FILE` | `server.cert`, `server.key`, `client.pem` under `/var/lib/marznode` | Use a different path inside the container or preserve an existing certificate mount. |
+| `SSL_CERT_HOSTS` | Empty | DNS names and IP addresses for a newly generated node certificate, separated by commas. Needed only for a panel with `NODE_TLS_CA_FILE`. See [Node certificate](#node-certificate). |
 | `XRAY_API_ADDRESS` | Obsolete | Marzgo generates an owner-only directory for the internal Xray Unix socket. Existing loopback addresses in the source are replaced in memory. Remove this environment setting when upgrading. |
 
 CI publishes the image for `linux/amd64` and `linux/arm64` to Docker Hub after all checks pass. Each push to `marzgo` updates `latest` and adds a `sha-<commit>` tag. A `v1.2.3` Git tag publishes `1.2.3` and `1.2`, and creates a GitHub release with static Linux amd64 and arm64 binaries, a `SHA256SUMS` file and that version's notes from [CHANGELOG.md](CHANGELOG.md). Run `marzgo -version` (or `docker run --rm amiramini/marzgo:<tag> -version`) to see which release a binary is; the startup log reports it too. `scripts/marzgoctl check` pulls `MARZGO_IMAGE`. To run a local build instead, use `docker compose build marznode` followed by `scripts/marzgoctl start`. Publishing requires a `DOCKERHUB_TOKEN` repository secret holding a Docker Hub access token with write access.
@@ -34,6 +35,54 @@ With `INSECURE=true`, Marzgo also keeps proxy users away from the panel port. Xr
 
 - **Remote nodes:** use TLS (`INSECURE=false` with the `grpclib` backend). The firewall alone does not protect a remote node with `INSECURE=true` in this setup. If TLS is not possible, run the node on the panel's host with `INSECURE=true` and the same `SERVICE_PORT` as the remote node, because each node blocks only its own port number for its proxy users.
 - **The node on the panel's host:** enter `127.0.0.1` as its address in the panel, not the public address. With the public address, the panel shares its limit of 64 connections with that node's proxy users, who can delay its reconnect. This needs a panel that uses host networking or runs outside Docker.
+
+## Node certificate
+
+This section applies to nodes that use mutual TLS (`INSECURE=false` with the `grpclib` backend). On the first start, Marzgo creates its certificate and private key at `SSL_CERT_FILE` and `SSL_KEY_FILE`. It never replaces an existing pair.
+
+The original Marzneshin panel accepts any node certificate. The [Marzneshin fork](https://github.com/amirmohamadamini/marzneshin) checks it, from commit `8ce5831` on. On the first connection it stores the SHA-256 fingerprint of the certificate. If the node later shows another certificate, the panel sends it nothing until an admin accepts the new one.
+
+- Keep `server.cert` and `server.key` on a mounted path, as the default Compose file does. Otherwise each new container creates a new certificate.
+- Back up both files. If you reinstall the server, restore them before the first start, owned by the user that runs the node. The panel then recognizes the node.
+- After a deliberate change, open **Nodes**, choose the node and accept the new certificate under **Info**. First compare the fingerprint with the one on the node. If you did not expect a change, check the server and the network path before you accept anything.
+
+```sh
+sudo openssl x509 -in /var/lib/marznode/server.cert -noout -fingerprint -sha256
+```
+
+### Certificate with a host name
+
+With `NODE_TLS_CA_FILE` set, the fork checks each node against the certificates in that file instead of a stored fingerprint. It then also requires that the certificate contains the address from the node's panel entry. The certificate that Marzgo generates by default contains no names, so this panel refuses it. Set `SSL_CERT_HOSTS` to the address from the panel entry, for example `SSL_CERT_HOSTS=node.example.com` or `SSL_CERT_HOSTS=node.example.com,192.0.2.10,2001:db8::10`. Leave out ports and wildcards. You do not need this setting without `NODE_TLS_CA_FILE`, or if you install your own certificate that contains the address.
+
+`SSL_CERT_HOSTS` affects only a certificate that Marzgo generates. If the existing certificate lacks one of the names, Marzgo keeps it and logs a warning. To move an existing node to a certificate with a host name, use the steps below. The node restarts, and without a panel that accepts its certificate it has no users. Clients cannot connect until step 4 is done.
+
+1. Set `SSL_CERT_HOSTS` in the `.env` of the deployment. If you created `compose.yml` from an older [INSTALL.md](INSTALL.md#a-docker-new-node), also add the line `SSL_CERT_HOSTS: ${SSL_CERT_HOSTS:-}` below `SSL_CLIENT_CERT_FILE`. In a checkout, update the checkout.
+2. Move the old certificate away. Leave `server.key` in place, because Marzgo reuses it.
+
+   ```sh
+   sudo mv /var/lib/marznode/server.cert /var/lib/marznode/server.cert.old
+   ```
+
+3. Apply the change with `docker compose up -d`, or with `systemctl restart marzgo` for an installation without Docker. Marzgo creates the new certificate before it opens the panel port.
+4. Accept the new certificate in the panel as described above. If the panel already uses `NODE_TLS_CA_FILE`, there is nothing to accept. Replace the old certificate in that file with the new one and restart the panel instead.
+
+To turn on `NODE_TLS_CA_FILE`, first do this on every `grpclib` node. Then put the `server.cert` files of all nodes one after another into one PEM file, set `NODE_TLS_CA_FILE` to its path inside the panel container and restart the panel. The panel refuses every `grpclib` node that is missing from the file. To turn the check off again, remove the variable. An empty value stops the panel from connecting to these nodes. Never copy `server.key` to the panel.
+
+To undo the change on the node, move `server.cert.old` back, remove `SSL_CERT_HOSTS` and repeat steps 3 and 4.
+
+### Marzgo as the local node of the panel
+
+In the fork, `sudo marzneshin node-tls` optionally turns on mutual TLS between the panel and the node on the same server. The plain connection on `127.0.0.1` keeps working without it. The command writes `/var/lib/marznode/client.pem`, changes the `marznode` service in the panel's `docker-compose.yml` and restarts both.
+
+The command can save `client.pem` for root only (mode `0600`). The Marzgo image runs as UID `10001`, so it stops with an error that names the file. Give the file to that user after each run of the command. The node also needs write access to the directory to create its certificate:
+
+```sh
+sudo chown 10001:10001 /var/lib/marznode /var/lib/marznode/client.pem
+```
+
+Docker then starts the node again by itself. Do not make the files readable for everyone, and do not run the container as root.
+
+If the panel uses `NODE_TLS_CA_FILE`, add `SSL_CERT_HOSTS: "127.0.0.1"` to the environment of the `marznode` service before you run the command. Use the address from the node's panel entry if it differs. Afterwards add the new `server.cert` to the file and restart the panel.
 
 ## Migrate an existing Python node
 
@@ -188,11 +237,11 @@ After a short network outage the `grpclib` (mutual TLS) panel can reconnect with
 
 The snapshot that the panel sends after a config save does not count as a resync, because the panel does not open a new user stream after it. If you save a config shortly after an outage or a node restart, the node can therefore still show unhealthy once for about half a minute. A save on a working connection does not cause this. While the panel is sending a snapshot, Marzgo waits for it to finish. Calls that arrive late on an older connection are refused, so do not connect two panels to one node.
 
-Restart the panel after it reports an error for a config save on a `grpclib` node, whether the node rejected the save or it timed out. The original Marzneshin panel has a bug: each such save can cause one later user change to be lost after a connection drop, even if everything seems to work until then. A user disabled at that moment keeps access until the panel resends all users. The node cannot detect the lost change. Earlier Marzgo versions are affected too.
+With the original Marzneshin panel, restart the panel after it reports an error for a config save on a `grpclib` node, whether the node rejected the save or it timed out. This panel has a bug: each such save can cause one later user change to be lost after a connection drop, even if everything seems to work until then. A user disabled at that moment keeps access until the panel resends all users. The node cannot detect the lost change. Earlier Marzgo versions are affected too. The [Marzneshin fork](https://github.com/amirmohamadamini/marzneshin) fixed the bug in commit `609c6fb`, first released in v0.8.2, and needs no restart.
 
 ### Xray runs but does not answer
 
-If Xray is alive but its management API hangs, user changes stay pending and Marzgo retries them in passes of at most five seconds. To recover, open the node's Xray config in the panel and press **Save** without changing anything. Marzgo then stops the old process, starts a new one and restores users from memory. The restart takes about ten seconds, longer than the panel waits, so the panel can report an error while the restart still completes. Check the node status after half a minute. If it is still down, press **Save** again. Once the node is healthy, [restart the panel](#panel-reconnects) if a save reported an error on a `grpclib` node.
+If Xray is alive but its management API hangs, user changes stay pending and Marzgo retries them in passes of at most five seconds. To recover, open the node's Xray config in the panel and press **Save** without changing anything. Marzgo then stops the old process, starts a new one and restores users from memory. The restart takes about ten seconds, longer than the panel waits, so the panel can report an error while the restart still completes. Check the node status after half a minute. If it is still down, press **Save** again. Once the node is healthy and a save reported an error on a `grpclib` node, [restart the panel if it has the bug described above](#panel-reconnects).
 
 If the new Xray freezes as well, restoring users stops after 30 seconds at most. Users that were already waiting for a retry stay queued. If working users could not be restored, the restart counts as failed and Marzgo starts the last working config again.
 
