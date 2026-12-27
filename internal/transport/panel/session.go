@@ -31,8 +31,8 @@ var keepaliveOptions = []grpc.ServerOption{
 // two-second connect. A shorter outage leaves it writing user updates into
 // the SyncUsers stream of the lost connection, where they disappear, while
 // usage polls continue on a new connection. Once the node sees that state
-// for longer than staleGrace without a RepopulateUsers call, it refuses every panel connection for
-// quarantine, so the monitor observes a failure and calls RepopulateUsers.
+// for longer than staleGrace without a resync, it refuses every panel connection
+// for quarantine, so the monitor observes a failure and calls RepopulateUsers.
 const (
 	staleGrace = 20 * time.Second
 	quarantine = 13 * time.Second
@@ -46,6 +46,10 @@ const (
 	maxConnsPerIP    = 64
 )
 
+// The panel gives a config save five seconds, including the snapshot at its
+// end. A save that takes longer has failed, and the panel's monitor resyncs.
+const saveDeadline = 5 * time.Second
+
 // errOldConnection answers a call that arrives after the panel already sent a
 // snapshot on a newer connection.
 var errOldConnection = status.Error(codes.Unavailable, "panel connection is out of date; reconnect and resync")
@@ -58,11 +62,12 @@ type session struct {
 	streams  map[grpc.ServerStream]userStream // open SyncUsers streams
 	uploads  map[*upload]struct{}             // unfinished RepopulateUsers calls
 	newest   uint64                           // connection that sent the newest snapshot
-	detached bool                             // a SyncUsers stream ended without a resync since
-	pollAt   time.Time                        // first usage poll since detaching
-	until    time.Time                        // connections are refused until then
-	accepted uint64                           // number of the last admitted connection
-	conns    map[net.Conn]netip.Addr          // open connections by source
+	save     configSave
+	detached bool                    // the panel may have no working SyncUsers stream
+	pollAt   time.Time               // first usage poll since detaching
+	until    time.Time               // connections are refused until then
+	accepted uint64                  // number of the last admitted connection
+	conns    map[net.Conn]netip.Addr // open connections by source
 	perIP    map[netip.Addr]int
 	warnedAt time.Time // last warning about a source over its limit
 }
@@ -76,17 +81,30 @@ type userStream struct {
 type upload struct {
 	*reconcile.Upload
 	conn    uint64 // panel connection
+	save    bool   // ends a config save
 	applied bool
+}
+
+// configSave recognizes the snapshot at the end of a config save. The panel
+// then calls RestartBackend, FetchBackends and RepopulateUsers on one
+// connection. Its own resync calls only the last two. The counts allow for
+// overlapping saves.
+type configSave struct {
+	conn      uint64
+	until     time.Time
+	restarted int // saves that still have to call FetchBackends
+	fetched   int // saves that still have to call RepopulateUsers
 }
 
 func newSession(users *reconcile.Reconciler) *session {
 	return &session{
-		now:     time.Now,
-		users:   users,
-		streams: make(map[grpc.ServerStream]userStream),
-		uploads: make(map[*upload]struct{}),
-		conns:   make(map[net.Conn]netip.Addr),
-		perIP:   make(map[netip.Addr]int),
+		now:      time.Now,
+		users:    users,
+		streams:  make(map[grpc.ServerStream]userStream),
+		uploads:  make(map[*upload]struct{}),
+		detached: true, // Only a resync makes the panel open a stream to a new node process.
+		conns:    make(map[net.Conn]netip.Addr),
+		perIP:    make(map[netip.Addr]int),
 	}
 }
 
@@ -169,6 +187,10 @@ func (s *session) beginUpload(conn uint64) *upload {
 	}
 	s.newest = conn
 	u := &upload{Upload: s.users.BeginSnapshot(), conn: conn}
+	if s.save.active(conn, s.now()) && s.save.fetched > 0 {
+		s.save.fetched--
+		u.save = true
+	}
 	s.uploads[u] = struct{}{}
 	return u
 }
@@ -186,6 +208,41 @@ func (s *session) endUpload(u *upload) {
 	}
 }
 
+func (c *configSave) active(conn uint64, now time.Time) bool {
+	return c.conn == conn && now.Before(c.until)
+}
+
+// saved records a successful RestartBackend call that arrived at started.
+func (s *session) saved(conn uint64, started time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if conn < s.newest {
+		return
+	}
+	if !s.save.active(conn, s.now()) {
+		s.save = configSave{conn: conn}
+	}
+	s.save.until = started.Add(saveDeadline)
+	s.save.restarted++
+}
+
+// fetchedBackends records the FetchBackends call before each snapshot. One
+// without a preceding restart starts the monitor's resync, which the panel
+// runs only after it gave up on an earlier save.
+func (s *session) fetchedBackends(conn uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.save.active(conn, s.now()) {
+		return
+	}
+	if s.save.restarted > 0 {
+		s.save.restarted--
+		s.save.fetched++
+	} else {
+		s.save.fetched = 0
+	}
+}
+
 // resync records a snapshot attempt. The grpclib panel opens its next
 // SyncUsers stream only with its first update, and a panel that keeps
 // retrying a rejected snapshot already knows it is out of sync. Streams of
@@ -194,6 +251,10 @@ func (s *session) endUpload(u *upload) {
 // updates that still wait must not run after the snapshot. A stream on the
 // same connection stays in use.
 //
+// The panel does not open a new stream after a config save. It keeps writing
+// to its last one, so a save cannot repair a lost stream, and it can reveal one
+// whose connection the panel already replaced.
+//
 // It returns false if a newer connection started a snapshot in the meantime.
 func (s *session) resync(u *upload) bool {
 	s.mu.Lock()
@@ -201,14 +262,20 @@ func (s *session) resync(u *upload) bool {
 	if u.conn < s.newest {
 		return false
 	}
+	lost := false
 	maps.DeleteFunc(s.streams, func(_ grpc.ServerStream, stream userStream) bool {
 		if !u.supersedes(stream) {
 			return false
 		}
 		stream.cancel()
+		lost = true
 		return true
 	})
-	s.detached, s.pollAt = false, time.Time{}
+	if !u.save {
+		s.detached, s.pollAt = false, time.Time{}
+	} else if lost && !s.detached {
+		s.detached, s.pollAt = true, time.Time{}
+	}
 	return true
 }
 

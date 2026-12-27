@@ -37,6 +37,7 @@ func (s *Server) RestartBackend(ctx context.Context, req *panelpb.RestartBackend
 	if err := s.checkName(req.GetBackendName()); err != nil {
 		return nil, err
 	}
+	started := s.session.now()
 	config := req.GetConfig().GetConfiguration()
 	plain := func() bool { return config == "" || sameConfig(config, s.backend.Config()) }
 	err := s.users.Restart(ctx, s.ctx, s.backend.Running, plain, func(lifetime context.Context, replay func([]string) error) error {
@@ -53,6 +54,7 @@ func (s *Server) RestartBackend(ctx context.Context, req *panelpb.RestartBackend
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
+	s.session.saved(connNumber(ctx), started)
 	return &panelpb.Empty{}, nil
 }
 

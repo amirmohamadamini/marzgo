@@ -100,7 +100,8 @@ func (s *Server) Close() {
 	s.retries.Wait()
 }
 
-func (s *Server) FetchBackends(context.Context, *panelpb.Empty) (*panelpb.BackendsResponse, error) {
+func (s *Server) FetchBackends(ctx context.Context, _ *panelpb.Empty) (*panelpb.BackendsResponse, error) {
+	s.session.fetchedBackends(connNumber(ctx))
 	return &panelpb.BackendsResponse{Backends: []*panelpb.Backend{s.backend.Inventory()}}, nil
 }
 
