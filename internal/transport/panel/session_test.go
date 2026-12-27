@@ -2,11 +2,13 @@ package panel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -385,6 +387,569 @@ func TestStalePanelStreamForcesResync(t *testing.T) {
 	poll(resynced, codes.OK)
 }
 
+// restartBackend accepts every config save.
+type restartBackend struct{ memberBackend }
+
+func (*restartBackend) Running() bool  { return true }
+func (*restartBackend) Config() string { return "{}" }
+func (*restartBackend) Restart(_ context.Context, config string, replay func([]string) error) error {
+	if config == "bad" {
+		return errors.New("rejected config")
+	}
+	return replay([]string{"one"})
+}
+
+func newSavingPanel(t *testing.T) (*sessionPanel, *restartBackend) {
+	t.Helper()
+	b := &restartBackend{memberBackend{users: make(map[uint32]bool)}}
+	return newSessionPanelWith(t, b), b
+}
+
+func (p *sessionPanel) restart(client panelpb.MarzServiceClient, config string, want codes.Code) {
+	p.Helper()
+	_, err := client.RestartBackend(p.ctx, &panelpb.RestartBackendRequest{
+		BackendName: "xray", Config: &panelpb.BackendConfig{Configuration: config},
+	})
+	if status.Code(err) != want {
+		p.Fatalf("RestartBackend(%q) = %v; want %v", config, err, want)
+	}
+}
+
+func (p *sessionPanel) fetch(client panelpb.MarzServiceClient) {
+	p.Helper()
+	if _, err := client.FetchBackends(p.ctx, &panelpb.Empty{}); err != nil {
+		p.Fatal(err)
+	}
+}
+
+// resync makes the calls of the panel's monitor.
+func (p *sessionPanel) resync(client panelpb.MarzServiceClient, users ...*panelpb.UserData) {
+	p.Helper()
+	p.fetch(client)
+	if _, err := client.RepopulateUsers(p.ctx, &panelpb.UsersData{UsersData: users}); err != nil {
+		p.Fatal(err)
+	}
+}
+
+func (p *sessionPanel) save(client panelpb.MarzServiceClient, users ...*panelpb.UserData) {
+	p.Helper()
+	p.restart(client, "{}", codes.OK)
+	p.resync(client, users...)
+}
+
+// pollThrough polls usage twice, longer apart than the grace period. It
+// expects the second poll to be refused if the panel must resync.
+func (p *sessionPanel) pollThrough(client panelpb.MarzServiceClient, want codes.Code) {
+	p.Helper()
+	p.poll(client, codes.OK)
+	p.clock.Add(staleGrace)
+	p.poll(client, want)
+}
+
+// upload starts a snapshot call and leaves its body unfinished.
+func (p *sessionPanel) upload(conn *grpc.ClientConn) grpc.ClientStream {
+	p.Helper()
+	open := p.uploads()
+	stream, err := conn.NewStream(p.ctx, &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName)
+	if err != nil {
+		p.Fatal(err)
+	}
+	waitFor(p.T, func() bool { return p.uploads() == open+1 })
+	return stream
+}
+
+func (p *sessionPanel) finish(upload grpc.ClientStream, want codes.Code, users ...*panelpb.UserData) {
+	p.Helper()
+	// A refused call can end before its body is sent.
+	if err := upload.SendMsg(&panelpb.UsersData{UsersData: users}); err != nil && err != io.EOF {
+		p.Fatal(err)
+	}
+	if err := upload.CloseSend(); err != nil {
+		p.Fatal(err)
+	}
+	if err := upload.RecvMsg(new(panelpb.Empty)); status.Code(err) != want {
+		p.Fatalf("RepopulateUsers = %v; want %v", err, want)
+	}
+	waitFor(p.T, func() bool { return p.uploads() == 0 })
+}
+
+// The panel does not open a new SyncUsers stream after a config save, so the
+// snapshot of the save must not hide that the stream was lost.
+func TestConfigSaveDoesNotHideLostStream(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		t.Run(fmt.Sprintf("node saw the loss=%t", seen), func(t *testing.T) {
+			p, _ := newSavingPanel(t)
+			conn, first := p.dial()
+			p.resync(first)
+			p.openStream(first)
+			if seen {
+				p.drop(conn)
+			}
+			_, panel := p.dial()
+			p.poll(panel, codes.OK)
+			p.save(panel)
+			p.save(panel)
+			p.pollThrough(panel, codes.Unavailable)
+
+			// The monitor saw the refusal and resyncs.
+			p.clock.Add(quarantine)
+			_, panel = p.dial()
+			p.resync(panel)
+			p.pollThrough(panel, codes.OK)
+			p.pollThrough(panel, codes.OK)
+		})
+	}
+}
+
+// After a node restart, a save can come before the monitor's resync. The panel
+// then considers itself in sync and never opens a stream to the new process.
+func TestConfigSaveIsNotFirstResync(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	_, panel := p.dial()
+	p.save(panel)
+	p.pollThrough(panel, codes.Unavailable)
+}
+
+func TestConfigSaveKeepsHealthySession(t *testing.T) {
+	for _, streaming := range []bool{true, false} { // grpclib opens the stream with its first update.
+		t.Run(fmt.Sprintf("stream open=%t", streaming), func(t *testing.T) {
+			p, b := newSavingPanel(t)
+			_, old := p.dial()
+			p.resync(old)
+			p.openStream(old)
+			// The monitor resyncs before the node sees the old connection end.
+			_, panel := p.dial()
+			p.resync(panel)
+			var stream panelpb.MarzService_SyncUsersClient
+			if streaming {
+				stream = p.openStream(panel)
+			}
+			p.save(panel)
+			p.pollThrough(panel, codes.OK)
+			p.restart(panel, "bad", codes.Unknown)
+			p.save(panel)
+			p.pollThrough(panel, codes.OK)
+			if !streaming {
+				stream = p.openStream(panel)
+			}
+			p.send(stream, user(5, "one"))
+			waitFor(t, func() bool { return b.has(5) })
+			p.pollThrough(panel, codes.OK)
+		})
+	}
+}
+
+// Newer versions of the Marzneshin fork end their stream between the restart
+// and the snapshot of a save, and open a new one afterwards.
+func TestConfigSaveThatReopensStream(t *testing.T) {
+	setup := func(t *testing.T) (*sessionPanel, *grpc.ClientConn, panelpb.MarzServiceClient) {
+		p, _ := newSavingPanel(t)
+		conn, panel := p.dial()
+		p.resync(panel)
+		return p, conn, panel
+	}
+	open := func(p *sessionPanel, panel panelpb.MarzServiceClient) context.CancelFunc {
+		before := p.streams()
+		ctx, cancel := context.WithCancel(p.ctx)
+		stream, err := panel.SyncUsers(ctx)
+		if err != nil {
+			p.Fatal(err)
+		}
+		p.send(stream, user(1, "one"))
+		waitFor(p.T, func() bool { return p.streams() > before })
+		return cancel
+	}
+	save := func(p *sessionPanel, panel panelpb.MarzServiceClient, end context.CancelFunc) {
+		p.restart(panel, "{}", codes.OK)
+		end() // The next calls do not wait for the node to see this.
+		p.resync(panel)
+	}
+	t.Run("healthy", func(t *testing.T) {
+		p, _, panel := setup(t)
+		for range 3 {
+			save(p, panel, open(p, panel))
+			<-p.ended
+			p.pollThrough(panel, codes.OK)
+		}
+	})
+	t.Run("connection lost afterwards", func(t *testing.T) {
+		p, conn, panel := setup(t)
+		save(p, panel, open(p, panel))
+		<-p.ended
+		p.openStream(panel)
+		p.drop(conn)
+		_, panel = p.dial()
+		p.save(panel)
+		p.pollThrough(panel, codes.Unavailable)
+	})
+	t.Run("connection lost before", func(t *testing.T) {
+		p, conn, panel := setup(t)
+		p.openStream(panel)
+		p.drop(conn)
+		_, panel = p.dial()
+		save(p, panel, open(p, panel))
+		<-p.ended
+		p.pollThrough(panel, codes.Unavailable)
+	})
+	t.Run("stream ended before the save", func(t *testing.T) {
+		p, _, panel := setup(t)
+		open(p, panel)()
+		<-p.ended
+		p.save(panel)
+		p.pollThrough(panel, codes.Unavailable)
+	})
+}
+
+// After a failed save, the monitor resyncs on the same connection and opens a
+// new stream. No trace of the save may turn that resync into a save.
+func TestResyncAfterFailedConfigSave(t *testing.T) {
+	for name, fail := range map[string]func(*sessionPanel, *grpc.ClientConn, panelpb.MarzServiceClient){
+		"rejected": func(p *sessionPanel, _ *grpc.ClientConn, panel panelpb.MarzServiceClient) {
+			p.restart(panel, "bad", codes.Unknown)
+		},
+		"timed out in the reply": func(p *sessionPanel, _ *grpc.ClientConn, panel panelpb.MarzServiceClient) {
+			p.restart(panel, "{}", codes.OK)
+			p.clock.Add(saveDeadline)
+		},
+		"failed after FetchBackends": func(p *sessionPanel, _ *grpc.ClientConn, panel panelpb.MarzServiceClient) {
+			p.restart(panel, "{}", codes.OK)
+			p.fetch(panel)
+		},
+		"timed out in the snapshot": func(p *sessionPanel, conn *grpc.ClientConn, panel panelpb.MarzServiceClient) {
+			p.restart(panel, "{}", codes.OK)
+			p.fetch(panel)
+			ctx, cancel := context.WithCancel(p.ctx)
+			if _, err := conn.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName); err != nil {
+				p.Fatal(err)
+			}
+			waitFor(p.T, func() bool { return p.uploads() == 1 })
+			cancel()
+			waitFor(p.T, func() bool { return p.uploads() == 0 })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := newSavingPanel(t)
+			lost, first := p.dial()
+			p.resync(first)
+			p.openStream(first)
+			p.drop(lost)
+			conn, panel := p.dial()
+			fail(p, conn, panel)
+			p.resync(panel)
+			p.pollThrough(panel, codes.OK)
+		})
+	}
+}
+
+// Two admins can save at the same time.
+func TestOverlappingConfigSaves(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	lost, first := p.dial()
+	p.resync(first)
+	p.openStream(first)
+	p.drop(lost)
+	_, panel := p.dial()
+	p.restart(panel, "{}", codes.OK)
+	p.fetch(panel)
+	p.restart(panel, "{}", codes.OK)
+	p.snapshot(panel)
+	p.fetch(panel)
+	p.snapshot(panel)
+	p.pollThrough(panel, codes.Unavailable)
+}
+
+// A save that lost its connection must not turn the resync on the next one
+// into a save.
+func TestResyncAfterSaveOnLostConnection(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	conn, first := p.dial()
+	p.resync(first)
+	p.openStream(first)
+	p.restart(first, "{}", codes.OK)
+	p.drop(conn)
+	_, panel := p.dial()
+	p.resync(panel)
+	p.pollThrough(panel, codes.OK)
+}
+
+// A RestartBackend call that arrives late on an older connection must not hide
+// that the current connection is saving a config.
+func TestLateRestartDoesNotHideConfigSave(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	_, old := p.dial()
+	p.resync(old)
+	_, panel := p.dial()
+	p.resync(panel)
+	if _, err := p.openStream(panel).CloseAndRecv(); err != nil { // The stream is lost, the connection is not.
+		t.Fatal(err)
+	}
+	p.restart(panel, "{}", codes.OK)
+	p.restart(old, "{}", codes.OK)
+	p.resync(panel)
+	p.pollThrough(panel, codes.Unavailable)
+}
+
+// A network outage can deliver calls of a connection long after the panel
+// replaced it.
+func TestLateCallOfOldConnection(t *testing.T) {
+	revoked := user(7, "one")
+	for name, send := range map[string]func(*sessionPanel, panelpb.MarzServiceClient) error{
+		"snapshot": func(p *sessionPanel, old panelpb.MarzServiceClient) error {
+			_, err := old.RepopulateUsers(p.ctx, &panelpb.UsersData{UsersData: []*panelpb.UserData{revoked}})
+			return err
+		},
+		"stream": func(p *sessionPanel, old panelpb.MarzServiceClient) error {
+			stream, err := old.SyncUsers(p.ctx)
+			if err != nil {
+				p.Fatal(err)
+			}
+			if err := stream.Send(revoked); err != nil && err != io.EOF {
+				p.Fatal(err)
+			}
+			_, err = stream.CloseAndRecv()
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, b := newSavingPanel(t)
+			oldConn, old := p.dial()
+			p.resync(old, revoked)
+			_, panel := p.dial()
+			p.resync(panel) // The user was revoked in between.
+			stream := p.openStream(panel)
+
+			if err := send(p, old); status.Code(err) != codes.Unavailable {
+				t.Errorf("late call returned %v", err)
+			}
+			if b.has(7) {
+				t.Fatal("restored a revoked user")
+			}
+			// The end of the old connection does not detach the panel.
+			oldConn.Close()
+			p.pollThrough(panel, codes.OK)
+
+			// The live stream and later snapshots of its connection keep working.
+			p.send(stream, user(3, "one"))
+			waitFor(t, func() bool { return b.has(3) })
+			p.resync(panel, user(1, "one"))
+			p.send(stream, user(4, "one"))
+			waitFor(t, func() bool { return b.has(1) && !b.has(3) && b.has(4) })
+		})
+	}
+}
+
+// A refused call leaves a detached session detached.
+func TestLateCallDoesNotRepairLostStream(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	_, old := p.dial()
+	p.resync(old)
+	conn, panel := p.dial()
+	p.resync(panel)
+	p.openStream(panel)
+	p.drop(conn)
+	_, panel = p.dial()
+	p.poll(panel, codes.OK)
+	if _, err := old.RepopulateUsers(p.ctx, &panelpb.UsersData{}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("late snapshot = %v", err)
+	}
+	p.clock.Add(staleGrace)
+	p.poll(panel, codes.Unavailable)
+}
+
+// The panel already gave up the old connection when it starts to send, so an
+// older snapshot must not overtake a slow one. An upload that the old
+// connection began earlier is refused too.
+func TestLateSnapshotDuringUpload(t *testing.T) {
+	p, b := newSavingPanel(t)
+	oldConn, old := p.dial()
+	p.resync(old, user(7, "one"))
+	p.openStream(old)
+	unfinished := p.upload(oldConn)
+	conn, panel := p.dial()
+	p.fetch(panel)
+	upload := p.upload(conn)
+	if _, err := old.RepopulateUsers(p.ctx, &panelpb.UsersData{}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("late snapshot = %v", err)
+	}
+	if n := p.streams(); n != 1 {
+		t.Fatalf("refused snapshot changed the streams: %d open", n)
+	}
+	go func() {
+		unfinished.SendMsg(&panelpb.UsersData{UsersData: []*panelpb.UserData{user(8, "one")}})
+		unfinished.CloseSend()
+	}()
+	if err := unfinished.RecvMsg(new(panelpb.Empty)); status.Code(err) != codes.Unavailable {
+		t.Fatalf("older upload = %v", err)
+	}
+	p.finish(upload, codes.OK, user(2, "one"))
+	if b.has(1) || b.has(7) || b.has(8) || !b.has(2) {
+		t.Fatalf("installed after resync: %v", b.users)
+	}
+}
+
+// Any client can open a connection. Only one that sent a snapshot makes the
+// others old.
+func TestOtherConnectionDoesNotReplacePanel(t *testing.T) {
+	p, b := newSavingPanel(t)
+	_, panel := p.dial()
+	p.resync(panel)
+	_, check := p.dial()
+	p.poll(check, codes.OK)
+	p.resync(panel, user(2, "one"))
+	p.send(p.openStream(panel), user(3, "one"))
+	waitFor(t, func() bool { return b.has(2) && b.has(3) })
+	p.pollThrough(panel, codes.OK)
+}
+
+// Closing the connection of a slow upload would only make the panel repeat it.
+func TestQuarantineWaitsForUpload(t *testing.T) {
+	detached := func(t *testing.T) (*sessionPanel, *grpc.ClientConn, panelpb.MarzServiceClient) {
+		p, _ := newSavingPanel(t)
+		lost, first := p.dial()
+		p.resync(first)
+		p.openStream(first)
+		p.drop(lost)
+		conn, panel := p.dial()
+		p.poll(panel, codes.OK)
+		p.fetch(panel)
+		return p, conn, panel
+	}
+	t.Run("finished", func(t *testing.T) {
+		p, conn, panel := detached(t)
+		upload := p.upload(conn)
+		for range 5 {
+			p.pollThrough(panel, codes.OK)
+		}
+		p.finish(upload, codes.OK)
+		p.pollThrough(panel, codes.OK)
+	})
+	t.Run("failed", func(t *testing.T) {
+		p, conn, panel := detached(t)
+		ctx, cancel := context.WithCancel(p.ctx)
+		if _, err := conn.NewStream(ctx, &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { return p.uploads() == 1 })
+		p.pollThrough(panel, codes.OK)
+		cancel()
+		waitFor(t, func() bool { return p.uploads() == 0 })
+		p.poll(panel, codes.OK) // The grace period starts again.
+		p.clock.Add(staleGrace - time.Second)
+		p.poll(panel, codes.OK)
+		p.clock.Add(time.Second)
+		p.poll(panel, codes.Unavailable)
+	})
+}
+
+// silentConn stops carrying data in either direction, without an error, like a
+// connection whose peer lost its network.
+type silentConn struct {
+	net.Conn
+	silent atomic.Bool
+}
+
+func (c *silentConn) Write(b []byte) (int, error) {
+	if c.silent.Load() {
+		return len(b), nil
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *silentConn) Read(b []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(b)
+		if err != nil || !c.silent.Load() {
+			return n, err
+		}
+	}
+}
+
+func TestDeadUploadDoesNotBlockQuarantine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, err := New(&testBackend{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.session.detached = true
+		listen := &memoryListener{conns: make(chan net.Conn), done: make(chan struct{})}
+		rpc := s.GRPCServer()
+		go rpc.Serve(s.Listener(listen))
+		defer rpc.Stop()
+		dial := func() (*silentConn, *grpc.ClientConn) {
+			link := &silentConn{}
+			conn, err := grpc.NewClient("passthrough:node", grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+					client, node := net.Pipe()
+					link.Conn = client
+					listen.conns <- node
+					return link, nil
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return link, conn
+		}
+		poll := func(conn *grpc.ClientConn) codes.Code {
+			_, err := panelpb.NewMarzServiceClient(conn).FetchUsersStats(t.Context(), &panelpb.Empty{})
+			return status.Code(err)
+		}
+		link, dead := dial()
+		defer dead.Close()
+		if _, err := dead.NewStream(t.Context(), &grpc.StreamDesc{ClientStreams: true}, panelpb.MarzService_RepopulateUsers_FullMethodName); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(s.session.uploads) != 1 {
+			t.Fatal("upload did not start")
+		}
+		link.silent.Store(true)
+		_, panel := dial()
+		defer panel.Close()
+		start := time.Now()
+		for poll(panel) == codes.OK {
+			time.Sleep(time.Second)
+			if time.Since(start) > 2*time.Minute {
+				t.Fatal("a dead upload blocks the forced resync")
+			}
+		}
+		// 40 seconds until the keepalive gives up, then a new grace period.
+		if waited := time.Since(start); waited < 40*time.Second+staleGrace || waited > 45*time.Second+staleGrace {
+			t.Fatalf("refused the panel after %v", waited)
+		}
+	})
+}
+
+// A drop, a config save with a slow snapshot, and a late snapshot from the
+// connection that was dropped.
+func TestDropSaveAndLateSnapshot(t *testing.T) {
+	p, b := newSavingPanel(t)
+	_, old := p.dial() // the node does not see this connection end
+	p.resync(old, user(7, "one"))
+	p.openStream(old)
+
+	conn, panel := p.dial()
+	p.restart(panel, "{}", codes.OK)
+	p.fetch(panel)
+	upload := p.upload(conn)
+	p.pollThrough(panel, codes.OK)
+	p.pollThrough(panel, codes.OK)
+	p.finish(upload, codes.OK, user(2, "one"))
+
+	if _, err := old.RepopulateUsers(p.ctx, &panelpb.UsersData{UsersData: []*panelpb.UserData{user(7, "one")}}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("late snapshot = %v", err)
+	}
+	if b.has(7) || !b.has(2) {
+		t.Fatalf("installed after the save: %v", b.users)
+	}
+	// Neither snapshot repaired the stream.
+	p.pollThrough(panel, codes.Unavailable)
+	p.clock.Add(quarantine)
+	_, panel = p.dial()
+	p.resync(panel, user(2, "one"))
+	p.pollThrough(panel, codes.OK)
+}
+
 // memoryListener hands out connections that work with a fake clock.
 type memoryListener struct {
 	conns chan net.Conn
@@ -488,7 +1053,7 @@ func TestConnectionLimitPerAddress(t *testing.T) {
 			t.Fatalf("accepted %s over the limit", remote)
 		}
 	}
-	if open("192.0.2.2:1000") == nil {
+	if open("192.0.2.2:1000") == nil || open("[::ffff:192.0.2.3]:1000") == nil {
 		t.Fatal("one address blocked another")
 	}
 	// Closing twice, as grpc-go can, frees one slot.
@@ -499,6 +1064,26 @@ func TestConnectionLimitPerAddress(t *testing.T) {
 	}
 	if open("192.0.2.1:3001") != nil {
 		t.Fatal("slot was released twice")
+	}
+
+	// One IPv6 client can use every address of its /64.
+	conns = nil
+	for i := range maxConnsPerIP {
+		conn := open(fmt.Sprintf("[2001:db8:0:1:%x::1]:1000", i))
+		if conn == nil {
+			t.Fatalf("refused IPv6 connection %d", i+1)
+		}
+		conns = append(conns, conn)
+	}
+	if open("[2001:db8:0:1:ffff::2]:1000") != nil {
+		t.Fatal("another address of the same /64 got its own allowance")
+	}
+	if open("[2001:db8:0:2::1]:1000") == nil {
+		t.Fatal("one /64 blocked another")
+	}
+	conns[0].Close()
+	if open("[2001:db8:0:1:ffff::2]:1000") == nil {
+		t.Fatal("slot of the /64 was not released")
 	}
 }
 

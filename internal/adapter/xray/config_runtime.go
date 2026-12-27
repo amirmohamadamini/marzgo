@@ -130,6 +130,9 @@ func blockPort(cfg map[string]any, port uint16) error {
 		if outbound["tag"] == blockedTag {
 			return fmt.Errorf("Xray outbound tag %q is reserved; rename it in the source", blockedTag)
 		}
+		if err := checkPortStrategy(outbound); err != nil {
+			return err
+		}
 	}
 	// Balancers select outbounds by tag prefix. One that also selected the
 	// blackhole would drop part of its traffic.
@@ -157,6 +160,29 @@ func blockPort(cfg map[string]any, port uint16) error {
 	}}, rules...)
 	cfg["outbounds"] = append(outbounds, map[string]any{"protocol": "blackhole", "tag": blockedTag})
 	return nil
+}
+
+// checkPortStrategy rejects an outbound that takes the port from a DNS record.
+// Xray reads the record after routing, so a proxy user's own domain could lead
+// to the blocked port. Only strategies known to keep the port are allowed.
+func checkPortStrategy(outbound map[string]any) error {
+	object := outbound
+	for _, key := range []string{"streamSettings", "sockopt"} {
+		if err := discovery.CanonicalKeys(object, key); err != nil {
+			return err
+		}
+		object, _ = object[key].(map[string]any) // Xray rejects other types.
+	}
+	const key = "addressPortStrategy"
+	if err := discovery.CanonicalKeys(object, key); err != nil {
+		return err
+	}
+	strategy, _ := object[key].(string)
+	switch strings.ToLower(strategy) { // as Xray does
+	case "", "none", "srvaddressonly", "txtaddressonly":
+		return nil
+	}
+	return fmt.Errorf("Xray outbound streamSettings.sockopt.%s %q can change the port after routing, which INSECURE=true does not allow; use SrvAddressOnly, TxtAddressOnly or none", key, strategy)
 }
 
 func configObject(parent map[string]any, key string) (map[string]any, error) {

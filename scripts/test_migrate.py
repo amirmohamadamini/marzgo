@@ -337,7 +337,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_interrupted_copy_unpauses_node(self):
         self.record_copy(lambda: os.kill(os.getpid(), number))
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
             with self.subTest(signal=number):
                 self.calls.clear()
                 handler = signal.getsignal(number)

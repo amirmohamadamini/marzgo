@@ -141,7 +141,7 @@ INSECURE=false
 AUTH_GENERATION_ALGORITHM=xxh128
 ```
 
-Set `SERVICE_ADDRESS` to the live address if it differs. Use `INSECURE=true` only for the existing plaintext `grpcio` setup. Match the old node’s effective credential algorithm and preserve any custom `XRAY_VLESS_REALITY_FLOW`. Carry over custom management certificate paths if you use them instead of the default names. See the [Compose settings](../OPERATIONS.md#compose-settings).
+Set `SERVICE_ADDRESS` to the live address if it differs. Use `INSECURE=true` only for the existing plaintext `grpcio` setup. If the panel's host also runs a node, [a firewall is not enough](../OPERATIONS.md#panel-host-also-runs-a-node) to protect a remote node in that mode. Match the old node’s effective credential algorithm and preserve any custom `XRAY_VLESS_REALITY_FLOW`. Carry over custom management certificate paths if you use them instead of the default names. See the [Compose settings](../OPERATIONS.md#compose-settings).
 
 ## 6️⃣ Pull and preflight while Python is serving
 

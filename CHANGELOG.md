@@ -6,6 +6,38 @@ To cut a release, add its section below, merge it to `marzgo`, then push a `vX.Y
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-27
+
+This release fixes problems found in an independent audit of 0.1.3. The most important one could leave a disabled user with access. Update every node. Nodes that use TLS are affected too.
+
+Before you update a node that runs with `INSECURE=true`, check its Xray config for `addressPortStrategy`. See the first item below.
+
+### Changed behavior
+
+- With `INSECURE=true`, the node rejects a config with an outbound whose `streamSettings.sockopt.addressPortStrategy` is `SrvPortOnly`, `SrvPortAndAddress`, `TxtPortOnly` or `TxtPortAndAddress`. A node with such a config does not start after the update. Remove the setting, or use `SrvAddressOnly` or `TxtAddressOnly`. Nodes that use TLS accept all values as before. See [OPERATIONS.md](OPERATIONS.md#compose-settings).
+- The limit of 64 open connections to the panel port now counts all addresses of an IPv6 /64 network together. IPv4 addresses are still counted one by one.
+- If you save the Xray config shortly after a network outage or a node restart, the node can show unhealthy once for about half a minute while the panel resends all users. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+- A node accepts user changes only from the newest panel connection that sent a full user list. Do not connect two panels to one node: the one that connected first is now refused.
+
+### Security
+
+- A user who was disabled after a short network outage could keep access if the Xray config was saved before the panel resent all users. The node now makes the panel resend them.
+- User data that arrives late from a lost panel connection can no longer restore a disabled user or stop newer user changes.
+- With `INSECURE=true`, an outbound setting could weaken the protection of the panel port against proxy users. The node now rejects such a config.
+
+### Fixes
+
+- A slow transfer of the full user list is no longer interrupted after an outage, which could repeat without end.
+- Migration: pressing Ctrl+\ while the data is copied no longer leaves the old container paused.
+
+### Documentation
+
+- If the panel's host also runs a node, a firewall that allows only the panel's IP does not protect a remote node with `INSECURE=true`. Use TLS for remote nodes, and let the panel reach the node on its own host at `127.0.0.1`. See [OPERATIONS.md](OPERATIONS.md#panel-host-also-runs-a-node).
+
+### Known issue
+
+- With the original Marzneshin panel and the `grpclib` backend, a rejected or timed-out config save can cause a later user change to be lost after a connection drop. A user disabled at that moment keeps access until the panel resends all users. This is a panel bug that also affects earlier Marzgo versions. Restart the panel after such a save. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+
 ## [0.1.3] - 2026-12-26
 
 This release fixes security and recovery problems found in two audits of the node. Unlike a usual patch release, some fixes change how a node behaves, so read the next section before you update. Update every node, first those that run with `INSECURE=true`.
@@ -78,6 +110,7 @@ First official release of Marzgo, a Go port of the Marznode node that runs one m
 - `marzgo -version` prints the release, and the startup log reports it.
 - Install, migration and rollback guides in [INSTALL.md](INSTALL.md), [README.md](README.md) and [OPERATIONS.md](OPERATIONS.md).
 
+[0.1.4]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.4
 [0.1.3]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.3
 [0.1.2]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amirmohamadamini/marzgo/releases/tag/v0.1.1
