@@ -597,6 +597,37 @@ func TestOverlappingConfigSaves(t *testing.T) {
 	p.pollThrough(panel, codes.Unavailable)
 }
 
+// A save that lost its connection must not turn the resync on the next one
+// into a save.
+func TestResyncAfterSaveOnLostConnection(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	conn, first := p.dial()
+	p.resync(first)
+	p.openStream(first)
+	p.restart(first, "{}", codes.OK)
+	p.drop(conn)
+	_, panel := p.dial()
+	p.resync(panel)
+	p.pollThrough(panel, codes.OK)
+}
+
+// A RestartBackend call that arrives late on an older connection must not hide
+// that the current connection is saving a config.
+func TestLateRestartDoesNotHideConfigSave(t *testing.T) {
+	p, _ := newSavingPanel(t)
+	_, old := p.dial()
+	p.resync(old)
+	_, panel := p.dial()
+	p.resync(panel)
+	if _, err := p.openStream(panel).CloseAndRecv(); err != nil { // The stream is lost, the connection is not.
+		t.Fatal(err)
+	}
+	p.restart(panel, "{}", codes.OK)
+	p.restart(old, "{}", codes.OK)
+	p.resync(panel)
+	p.pollThrough(panel, codes.Unavailable)
+}
+
 // A network outage can deliver calls of a connection long after the panel
 // replaced it.
 func TestLateCallOfOldConnection(t *testing.T) {
