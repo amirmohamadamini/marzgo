@@ -82,6 +82,7 @@ type upload struct {
 	*reconcile.Upload
 	conn    uint64 // panel connection
 	save    bool   // ends a config save
+	reopens bool   // the panel ended its stream for this save and opens a new one
 	applied bool
 }
 
@@ -92,8 +93,9 @@ type upload struct {
 type configSave struct {
 	conn      uint64
 	until     time.Time
-	restarted int // saves that still have to call FetchBackends
-	fetched   int // saves that still have to call RepopulateUsers
+	restarted int  // saves that still have to call FetchBackends
+	fetched   int  // saves that still have to call RepopulateUsers
+	reopens   bool // the panel ended its stream after a restart
 }
 
 func newSession(users *reconcile.Reconciler) *session {
@@ -142,6 +144,10 @@ func (s *session) openStream(stream grpc.ServerStream, cancel context.CancelFunc
 func (s *session) closeStream(stream grpc.ServerStream) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.removeStream(stream)
+}
+
+func (s *session) removeStream(stream grpc.ServerStream) {
 	closed, ok := s.streams[stream]
 	if !ok {
 		return // The panel already resynced on another connection.
@@ -152,8 +158,24 @@ func (s *session) closeStream(stream grpc.ServerStream) {
 			return
 		}
 	}
+	// Newer panels end their stream between the restart and the snapshot of a
+	// save, and open a new one afterwards. That snapshot repairs this loss, but
+	// not an earlier one.
+	if !s.detached && s.save.active(closed.conn, s.now()) && s.save.restarted+s.save.fetched > 0 {
+		s.save.reopens = true
+	}
 	// A stream on another connection does not show that nothing was lost here.
 	s.detached, s.pollAt = true, time.Time{}
+}
+
+// removeEnded removes the streams that the panel already ended on the
+// connection. Their handlers can return later than the panel's next call starts.
+func (s *session) removeEnded(conn uint64) {
+	for stream, open := range s.streams {
+		if open.conn == conn && stream.Context().Err() != nil {
+			s.removeStream(stream)
+		}
+	}
 }
 
 // supersedes reports whether the snapshot makes the stream obsolete. The panel
@@ -186,10 +208,12 @@ func (s *session) beginUpload(conn uint64) *upload {
 		return nil
 	}
 	s.newest = conn
+	s.removeEnded(conn)
 	u := &upload{Upload: s.users.BeginSnapshot(), conn: conn}
 	if s.save.active(conn, s.now()) && s.save.fetched > 0 {
 		s.save.fetched--
-		u.save = true
+		u.save, u.reopens = true, s.save.reopens
+		s.save.reopens = false
 	}
 	s.uploads[u] = struct{}{}
 	return u
@@ -219,6 +243,7 @@ func (s *session) saved(conn uint64, started time.Time) {
 	if conn < s.newest {
 		return
 	}
+	s.removeEnded(conn) // These ended before the save's reply.
 	if !s.save.active(conn, s.now()) {
 		s.save = configSave{conn: conn}
 	}
@@ -251,9 +276,10 @@ func (s *session) fetchedBackends(conn uint64) {
 // updates that still wait must not run after the snapshot. A stream on the
 // same connection stays in use.
 //
-// The panel does not open a new stream after a config save. It keeps writing
-// to its last one, so a save cannot repair a lost stream, and it can reveal one
-// whose connection the panel already replaced.
+// The original panel does not open a new stream after a config save. It keeps
+// writing to its last one, so a save cannot repair a lost stream, and it can
+// reveal one whose connection the panel already replaced. A save repairs only
+// the end of a stream that the panel itself ended for it.
 //
 // It returns false if a newer connection started a snapshot in the meantime.
 func (s *session) resync(u *upload) bool {
@@ -271,7 +297,7 @@ func (s *session) resync(u *upload) bool {
 		lost = true
 		return true
 	})
-	if !u.save {
+	if !u.save || u.reopens && !lost {
 		s.detached, s.pollAt = false, time.Time{}
 	} else if lost && !s.detached {
 		s.detached, s.pollAt = true, time.Time{}

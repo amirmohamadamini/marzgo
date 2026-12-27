@@ -539,6 +539,67 @@ func TestConfigSaveKeepsHealthySession(t *testing.T) {
 	}
 }
 
+// Newer versions of the Marzneshin fork end their stream between the restart
+// and the snapshot of a save, and open a new one afterwards.
+func TestConfigSaveThatReopensStream(t *testing.T) {
+	setup := func(t *testing.T) (*sessionPanel, *grpc.ClientConn, panelpb.MarzServiceClient) {
+		p, _ := newSavingPanel(t)
+		conn, panel := p.dial()
+		p.resync(panel)
+		return p, conn, panel
+	}
+	open := func(p *sessionPanel, panel panelpb.MarzServiceClient) context.CancelFunc {
+		before := p.streams()
+		ctx, cancel := context.WithCancel(p.ctx)
+		stream, err := panel.SyncUsers(ctx)
+		if err != nil {
+			p.Fatal(err)
+		}
+		p.send(stream, user(1, "one"))
+		waitFor(p.T, func() bool { return p.streams() > before })
+		return cancel
+	}
+	save := func(p *sessionPanel, panel panelpb.MarzServiceClient, end context.CancelFunc) {
+		p.restart(panel, "{}", codes.OK)
+		end() // The next calls do not wait for the node to see this.
+		p.resync(panel)
+	}
+	t.Run("healthy", func(t *testing.T) {
+		p, _, panel := setup(t)
+		for range 3 {
+			save(p, panel, open(p, panel))
+			<-p.ended
+			p.pollThrough(panel, codes.OK)
+		}
+	})
+	t.Run("connection lost afterwards", func(t *testing.T) {
+		p, conn, panel := setup(t)
+		save(p, panel, open(p, panel))
+		<-p.ended
+		p.openStream(panel)
+		p.drop(conn)
+		_, panel = p.dial()
+		p.save(panel)
+		p.pollThrough(panel, codes.Unavailable)
+	})
+	t.Run("connection lost before", func(t *testing.T) {
+		p, conn, panel := setup(t)
+		p.openStream(panel)
+		p.drop(conn)
+		_, panel = p.dial()
+		save(p, panel, open(p, panel))
+		<-p.ended
+		p.pollThrough(panel, codes.Unavailable)
+	})
+	t.Run("stream ended before the save", func(t *testing.T) {
+		p, _, panel := setup(t)
+		open(p, panel)()
+		<-p.ended
+		p.save(panel)
+		p.pollThrough(panel, codes.Unavailable)
+	})
+}
+
 // After a failed save, the monitor resyncs on the same connection and opens a
 // new stream. No trace of the save may turn that resync into a save.
 func TestResyncAfterFailedConfigSave(t *testing.T) {
