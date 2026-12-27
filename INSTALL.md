@@ -420,7 +420,7 @@ Updating restarts Xray, which drops open connections for a few seconds.
 cd /opt/marzgo && docker compose pull && docker compose run --rm --no-deps marznode -check && docker compose up -d
 ```
 
-To stay on one version, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `/opt/marzgo/.env` using a tag listed on [Docker Hub](https://hub.docker.com/r/amiramini/marzgo/tags). For example, use `MARZGO_IMAGE=amiramini/marzgo:0.1.1` once that tag is published. Use `docker compose images` to see the tag in use. To roll back, set the previous tag and run the same command. See the [changelog](CHANGELOG.md).
+To stay on one version, add `MARZGO_IMAGE=amiramini/marzgo:<tag>` to `/opt/marzgo/.env` using a tag listed on [Docker Hub](https://hub.docker.com/r/amiramini/marzgo/tags). For example, use `MARZGO_IMAGE=amiramini/marzgo:0.1.4` once that tag is published. Use `docker compose images` to see the tag in use. To roll back, set the previous tag and run the same command. See the [changelog](CHANGELOG.md).
 
 **Without Docker:**
 
