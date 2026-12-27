@@ -36,7 +36,7 @@ Before you update a node that runs with `INSECURE=true`, check its Xray config f
 
 ### Known issue
 
-- With the original Marzneshin panel and the `grpclib` backend, a rejected config save can cause a later user change to be lost after a connection drop. A user disabled at that moment keeps access until the panel resends all users. This is a panel bug that also affects earlier Marzgo versions. Restart the panel after a rejected save. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+- With the original Marzneshin panel and the `grpclib` backend, a rejected or timed-out config save can cause a later user change to be lost after a connection drop. A user disabled at that moment keeps access until the panel resends all users. This is a panel bug that also affects earlier Marzgo versions. Restart the panel after such a save. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
 
 ## [0.1.3] - 2026-12-26
 
