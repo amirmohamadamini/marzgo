@@ -118,7 +118,9 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 	// A snapshot on a newer connection cancels this stream's updates.
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
-	s.session.openStream(stream, cancel)
+	if err := s.session.openStream(stream, cancel); err != nil {
+		return err
+	}
 	defer s.session.closeStream(stream)
 	for {
 		data, err := stream.Recv()
@@ -143,12 +145,14 @@ func (s *Server) SyncUsers(stream panelpb.MarzService_SyncUsersServer) error {
 }
 
 func (s *Server) RepopulateUsers(ctx context.Context, data *panelpb.UsersData) (*panelpb.Empty, error) {
-	upload, _ := ctx.Value(uploadKey{}).(*reconcile.Upload)
-	if upload == nil { // Not called through GRPCServer.
-		upload = s.session.beginUpload(peerAddress(ctx))
+	upload, ok := ctx.Value(uploadKey{}).(*upload)
+	if !ok { // Not called through GRPCServer.
+		upload = s.session.beginUpload(connNumber(ctx))
 		defer s.session.endUpload(upload)
 	}
-	s.session.resync(upload, peerAddress(ctx))
+	if upload == nil || !s.session.resync(upload) {
+		return nil, errOldConnection
+	}
 	users := make([]domain.User, len(data.GetUsersData()))
 	for i, user := range data.GetUsersData() {
 		users[i] = target(user)

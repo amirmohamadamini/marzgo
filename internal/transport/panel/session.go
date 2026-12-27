@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 
 	"marzgo/internal/service/reconcile"
 )
@@ -44,25 +46,36 @@ const (
 	maxConnsPerIP    = 64
 )
 
+// errOldConnection answers a call that arrives after the panel already sent a
+// snapshot on a newer connection.
+var errOldConnection = status.Error(codes.Unavailable, "panel connection is out of date; reconnect and resync")
+
 type session struct {
 	now   func() time.Time
 	users *reconcile.Reconciler
 
 	mu       sync.Mutex
 	streams  map[grpc.ServerStream]userStream // open SyncUsers streams
-	uploads  map[*reconcile.Upload]string     // unfinished RepopulateUsers calls by peer address
+	uploads  map[*upload]struct{}             // unfinished RepopulateUsers calls
+	newest   uint64                           // connection that sent the newest snapshot
 	detached bool                             // a SyncUsers stream ended without a resync since
 	pollAt   time.Time                        // first usage poll since detaching
 	until    time.Time                        // connections are refused until then
+	accepted uint64                           // number of the last admitted connection
 	conns    map[net.Conn]netip.Addr          // open connections by source
 	perIP    map[netip.Addr]int
 	warnedAt time.Time // last warning about a source over its limit
 }
 
 type userStream struct {
-	address string // of the panel connection
-	opened  uint64
-	cancel  context.CancelFunc
+	conn   uint64 // panel connection
+	opened uint64
+	cancel context.CancelFunc
+}
+
+type upload struct {
+	*reconcile.Upload
+	conn uint64 // panel connection
 }
 
 func newSession(users *reconcile.Reconciler) *session {
@@ -70,26 +83,41 @@ func newSession(users *reconcile.Reconciler) *session {
 		now:     time.Now,
 		users:   users,
 		streams: make(map[grpc.ServerStream]userStream),
-		uploads: make(map[*reconcile.Upload]string),
+		uploads: make(map[*upload]struct{}),
 		conns:   make(map[net.Conn]netip.Addr),
 		perIP:   make(map[netip.Addr]int),
 	}
 }
 
-// peerAddress identifies the panel connection that carries a call.
-func peerAddress(ctx context.Context) string {
+// connAddr carries the number of a connection to its calls. Numbers follow
+// the order of Accept, because TLS handshakes can finish in another order.
+type connAddr struct {
+	net.Addr
+	number uint64
+}
+
+// connNumber identifies the panel connection that carries a call. It is zero
+// for a connection that did not come through Listener.
+func connNumber(ctx context.Context) uint64 {
 	if p, ok := peer.FromContext(ctx); ok {
-		return p.Addr.String()
+		if address, ok := p.Addr.(connAddr); ok {
+			return address.number
+		}
 	}
-	return ""
+	return 0
 }
 
 // openStream leaves a detached session detached. The grpclib panel can open a
 // second stream late, and only a snapshot repairs what the first one lost.
-func (s *session) openStream(stream grpc.ServerStream, cancel context.CancelFunc) {
+func (s *session) openStream(stream grpc.ServerStream, cancel context.CancelFunc) error {
+	conn := connNumber(stream.Context())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.streams[stream] = userStream{peerAddress(stream.Context()), s.users.Received(), cancel}
+	if conn < s.newest {
+		return errOldConnection
+	}
+	s.streams[stream] = userStream{conn, s.users.Received(), cancel}
+	return nil
 }
 
 func (s *session) closeStream(stream grpc.ServerStream) {
@@ -101,7 +129,7 @@ func (s *session) closeStream(stream grpc.ServerStream) {
 	}
 	delete(s.streams, stream)
 	for _, open := range s.streams {
-		if open.address == closed.address {
+		if open.conn == closed.conn {
 			return
 		}
 	}
@@ -109,11 +137,10 @@ func (s *session) closeStream(stream grpc.ServerStream) {
 	s.detached, s.pollAt = true, time.Time{}
 }
 
-// supersedes reports whether a snapshot from another connection makes the
-// stream obsolete. The panel gave up older connections before it read the
-// snapshot. A stream that opened during the upload belongs to a newer one.
-func supersedes(upload *reconcile.Upload, from string, stream userStream) bool {
-	return stream.address != from && upload.Follows(stream.opened)
+// supersedes reports whether the snapshot makes the stream obsolete. The panel
+// gave up older connections before it read the snapshot.
+func (u *upload) supersedes(stream userStream) bool {
+	return stream.conn < u.conn && u.Follows(stream.opened)
 }
 
 // received returns the receive time of an update just read from the stream.
@@ -123,27 +150,36 @@ func (s *session) received(stream grpc.ServerStream) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	received := s.users.Received()
-	for upload, from := range s.uploads {
-		if supersedes(upload, from, s.streams[stream]) {
-			received = min(received, upload.Before())
+	for u := range s.uploads {
+		if u.supersedes(s.streams[stream]) {
+			received = min(received, u.Before())
 		}
 	}
 	return received
 }
 
-func (s *session) beginUpload(from string) *reconcile.Upload {
+// beginUpload returns nil if the panel already sent a snapshot on a newer
+// connection. Only that connection counts: any client can open a newer one.
+func (s *session) beginUpload(conn uint64) *upload {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	upload := s.users.BeginSnapshot()
-	s.uploads[upload] = from
-	return upload
+	if conn < s.newest {
+		return nil
+	}
+	s.newest = conn
+	u := &upload{Upload: s.users.BeginSnapshot(), conn: conn}
+	s.uploads[u] = struct{}{}
+	return u
 }
 
-func (s *session) endUpload(upload *reconcile.Upload) {
+func (s *session) endUpload(u *upload) {
+	if u == nil {
+		return // refused
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.uploads, upload)
-	upload.End()
+	delete(s.uploads, u)
+	u.End()
 }
 
 // resync records a snapshot attempt. The grpclib panel opens its next
@@ -153,17 +189,23 @@ func (s *session) endUpload(upload *reconcile.Upload) {
 // time out, and its end must not count against the resynced panel. Their
 // updates that still wait must not run after the snapshot. A stream on the
 // same connection stays in use.
-func (s *session) resync(upload *reconcile.Upload, from string) {
+//
+// It returns false if a newer connection started a snapshot in the meantime.
+func (s *session) resync(u *upload) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if u.conn < s.newest {
+		return false
+	}
 	maps.DeleteFunc(s.streams, func(_ grpc.ServerStream, stream userStream) bool {
-		if !supersedes(upload, from, stream) {
+		if !u.supersedes(stream) {
 			return false
 		}
 		stream.cancel()
 		return true
 	})
 	s.detached, s.pollAt = false, time.Time{}
+	return true
 }
 
 // poll reports whether a usage poll may proceed. It starts the quarantine
@@ -193,12 +235,13 @@ func (s *session) poll() bool {
 	return false
 }
 
-func (s *session) admit(conn net.Conn) bool {
+// admit returns the number of the connection, or zero if it is refused.
+func (s *session) admit(conn net.Conn) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	if now.Before(s.until) {
-		return false
+		return 0
 	}
 	var ip netip.Addr
 	if address, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
@@ -209,11 +252,12 @@ func (s *session) admit(conn net.Conn) bool {
 			s.warnedAt = now
 			slog.Warn("Refused a panel connection: too many open from this address", "address", ip, "limit", maxConnsPerIP)
 		}
-		return false
+		return 0
 	}
 	s.conns[conn] = ip
 	s.perIP[ip]++
-	return true
+	s.accepted++
+	return s.accepted
 }
 
 func (s *session) forget(conn net.Conn) {
@@ -243,8 +287,8 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		if l.session.admit(conn) {
-			return &sessionConn{Conn: conn, session: l.session}, nil
+		if number := l.session.admit(conn); number != 0 {
+			return &sessionConn{Conn: conn, session: l.session, number: number}, nil
 		}
 		conn.Close()
 	}
@@ -253,8 +297,11 @@ func (l *sessionListener) Accept() (net.Conn, error) {
 type sessionConn struct {
 	net.Conn
 	session *session
+	number  uint64
 	once    sync.Once
 }
+
+func (c *sessionConn) RemoteAddr() net.Addr { return connAddr{c.Conn.RemoteAddr(), c.number} }
 
 func (c *sessionConn) Close() error {
 	c.once.Do(func() { c.session.forget(c.Conn) })

@@ -11,7 +11,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"marzgo/internal/gen/panelpb"
-	"marzgo/internal/service/reconcile"
 )
 
 // GRPCServer registers the inherited service and observes the transport result
@@ -29,7 +28,7 @@ type usageTransport struct{ s *Server }
 type usagePoll struct{ ownsGate, wrotePayload, wroteTrailer bool }
 type usagePollKey struct{}
 
-// uploadKey holds the *reconcile.Upload of a RepopulateUsers call.
+// uploadKey holds the *upload of a RepopulateUsers call, nil if it is refused.
 type uploadKey struct{}
 
 func (usageTransport) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
@@ -42,13 +41,13 @@ func (h usageTransport) TagRPC(ctx context.Context, info *stats.RPCTagInfo) cont
 	case panelpb.MarzService_FetchUsersStats_FullMethodName:
 		return context.WithValue(ctx, usagePollKey{}, new(usagePoll))
 	case panelpb.MarzService_RepopulateUsers_FullMethodName:
-		return context.WithValue(ctx, uploadKey{}, h.s.session.beginUpload(peerAddress(ctx)))
+		return context.WithValue(ctx, uploadKey{}, h.s.session.beginUpload(connNumber(ctx)))
 	}
 	return ctx
 }
 
 func (h usageTransport) HandleRPC(ctx context.Context, event stats.RPCStats) {
-	if upload, ok := ctx.Value(uploadKey{}).(*reconcile.Upload); ok {
+	if upload, ok := ctx.Value(uploadKey{}).(*upload); ok {
 		if _, ended := event.(*stats.End); ended {
 			h.s.session.endUpload(upload)
 		}
