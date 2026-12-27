@@ -34,6 +34,10 @@ Before you update a node that runs with `INSECURE=true`, check its Xray config f
 
 - If the panel's host also runs a node, a firewall that allows only the panel's IP does not protect a remote node with `INSECURE=true`. Use TLS for remote nodes, and let the panel reach the node on its own host at `127.0.0.1`. See [OPERATIONS.md](OPERATIONS.md#panel-host-also-runs-a-node).
 
+### Known issue
+
+- With the original Marzneshin panel and the `grpclib` backend, a rejected config save can cause a later user change to be lost after a connection drop. A user disabled at that moment keeps access until the panel resends all users. This is a panel bug that also affects earlier Marzgo versions. Restart the panel after a rejected save. See [OPERATIONS.md](OPERATIONS.md#panel-reconnects).
+
 ## [0.1.3] - 2026-12-26
 
 This release fixes security and recovery problems found in two audits of the node. Unlike a usual patch release, some fixes change how a node behaves, so read the next section before you update. Update every node, first those that run with `INSECURE=true`.
